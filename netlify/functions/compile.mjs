@@ -147,10 +147,19 @@ async function downloadBuildResult(config, runId) {
   if (!artifact) return null;
   if (Number(artifact.size_in_bytes) > MAX_ARTIFACT_BYTES) throw new Error("Artifact build vượt giới hạn tải về an toàn.");
 
-  const downloadResponse = await githubRequest(`${config.repositoryUrl}/actions/artifacts/${artifact.id}/zip`, config.token, {
+let downloadResponse = await githubRequest(`${config.repositoryUrl}/actions/artifacts/${artifact.id}/zip`, config.token, {
     headers: { Accept: "application/vnd.github+json" },
+    redirect: "manual",
     signal: AbortSignal.timeout(30_000),
   });
+  if (downloadResponse.status >= 300 && downloadResponse.status < 400) {
+    const location = downloadResponse.headers.get("location");
+    if (!location) throw new Error("GitHub không trả về đường dẫn tải artifact.");
+    // Fetch the signed Azure Blob URL WITHOUT the GitHub Authorization header.
+    downloadResponse = await fetch(location, {
+      signal: AbortSignal.timeout(30_000),
+    });
+  }
   if (!downloadResponse.ok) throw await githubError(downloadResponse, "tải artifact biên dịch");
   const archive = Buffer.from(await downloadResponse.arrayBuffer());
   if (archive.length > MAX_ARTIFACT_BYTES) throw new Error("File ZIP kết quả vượt giới hạn tải về an toàn.");
