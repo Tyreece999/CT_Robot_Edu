@@ -3,6 +3,11 @@
   "main": "worker.js",
   "compatibility_date": "2025-01-01",
   "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    "GH_OWNER": "Tyreece999",
+    "GH_REF": "main",
+    "GH_REPO": "CT_Robot_Edu"
+  },
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
