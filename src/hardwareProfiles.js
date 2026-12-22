@@ -237,9 +237,9 @@ export const HARDWARE_PROFILES = {
 };
 
 export const BOARD_GROUPS = [
-  { label: "Arduino Nano Classic", ids: ["arduino-nano", "arduino-nano-old-bootloader", "arduino-nano-free"] },
-  { label: "Arduino UNO R3", ids: ["arduino-uno", "arduino-uno-free"] },
-  { label: "ESP32", ids: ["ct-robot-edu-board", "esp32-devkit", "esp32-free"] },
+  { label: "Arduino Nano Classic", ids: ["arduino-nano-free"] },
+  { label: "Arduino UNO R3", ids: ["arduino-uno-free"] },
+  { label: "ESP32", ids: ["esp32-free"] },
   { label: "ESP32-S3", ids: ["esp32-s3-devkit"] },
 ];
 
@@ -281,9 +281,9 @@ export function unregisterHardwareProfile(id) {
 
 export const DEFAULT_HARDWARE_CONFIG = {
   robotType: ROBOT_TYPES.TWO_WHEEL,
-  profileId: HARDWARE_PROFILES.ARDUINO_NANO_L298N.id,
-  pins: { ...HARDWARE_PROFILES.ARDUINO_NANO_L298N.pins },
-  sensors: { ...HARDWARE_PROFILES.ARDUINO_NANO_L298N.sensors },
+  profileId: HARDWARE_PROFILES.ARDUINO_NANO_FREE.id,
+  pins: { ...HARDWARE_PROFILES.ARDUINO_NANO_FREE.pins },
+  sensors: { ...HARDWARE_PROFILES.ARDUINO_NANO_FREE.sensors },
   motor: {
     pwmFrequency: 1000,
     pwmResolution: 8,
@@ -409,7 +409,136 @@ const NO_BLUETOOTH_STUB = `struct CtNoBluetooth {
 #define BT_SERIAL CT_NO_BT
 `;
 
-export function buildArduinoHardwareHeader(config, parts = null) {
+function analyzeSketchUsage(profile, generated, functions, parts) {
+  const isEsp32 = profile.platform === "esp32";
+  const isStm32 = profile.platform === "stm32";
+  const provides = parts?.provides || new Set();
+  const disables = parts?.disables || new Set();
+
+  const userCode = `${generated || ""}\n${functions || ""}`;
+  const preludeCode = parts?.prelude?.length ? parts.prelude.join("\n") : "";
+  const setupCode = parts?.setup?.length ? parts.setup.join("\n") : "";
+  const combinedCode = `${userCode}\n${preludeCode}\n${setupCode}`;
+
+  const usesCalibrate = /\brobot\.calibrate\s*\(/.test(userCode);
+  const usesSetMotorPins = /\brobot\.setMotorPins\s*\(/.test(userCode);
+  const usesTurnLeftAngle = /\brobot\.turnLeftAngle\s*\(/.test(userCode);
+  const usesTurnRightAngle = /\brobot\.turnRightAngle\s*\(/.test(userCode);
+  const usesTurnAngle = usesTurnLeftAngle || usesTurnRightAngle;
+  const usesForward = /\brobot\.forward\s*\(/.test(userCode);
+  const usesBackward = /\brobot\.backward\s*\(/.test(userCode);
+  const usesTurnLeft = /\brobot\.turnLeft\s*\(/.test(userCode);
+  const usesTurnRight = /\brobot\.turnRight\s*\(/.test(userCode);
+  const usesForwardContinuous = /\brobot\.forwardContinuous\s*\(/.test(userCode) || usesForward;
+  const usesBackwardContinuous = /\brobot\.backwardContinuous\s*\(/.test(userCode) || usesBackward;
+  const usesTurnLeftContinuous = /\brobot\.turnLeftContinuous\s*\(/.test(userCode) || usesTurnLeft || usesTurnLeftAngle;
+  const usesTurnRightContinuous = /\brobot\.turnRightContinuous\s*\(/.test(userCode) || usesTurnRight || usesTurnRightAngle;
+  const usesDirectionSpeed = isStm32 && (usesForwardContinuous || usesBackwardContinuous || usesTurnLeftContinuous || usesTurnRightContinuous);
+  const usesStop = /\brobot\.stop\s*\(/.test(userCode) || usesSetMotorPins || usesForward || usesBackward || usesTurnLeft || usesTurnRight || usesTurnAngle;
+  const usesMotorLeft = /\brobot\.motorLeft\s*\(/.test(userCode) || usesStop || usesForwardContinuous || usesBackwardContinuous || usesTurnLeftContinuous || usesTurnRightContinuous;
+  const usesMotorRight = /\brobot\.motorRight\s*\(/.test(userCode) || usesStop || usesForwardContinuous || usesBackwardContinuous || usesTurnLeftContinuous || usesTurnRightContinuous;
+  const usesDriveMotor = usesMotorLeft || usesMotorRight;
+  const usesMotorRuntimePins = usesDriveMotor || usesSetMotorPins;
+
+  const usesDistance = /\brobot\.distance\s*\(/.test(userCode);
+  const usesLineLeft = /\brobot\.lineLeft\s*\(/.test(userCode);
+  const usesLineRight = /\brobot\.lineRight\s*\(/.test(userCode);
+  const usesLed = /\brobot\.led\s*\(/.test(userCode);
+  const usesBuzzer = /\brobot\.buzzer\s*\(/.test(userCode);
+  const usesServo = /\brobot\.servo\s*\(/.test(userCode);
+  const usesServoLib = !provides.has("servo") && usesServo;
+
+  const usesAnyRobotMethod = usesCalibrate || usesSetMotorPins || usesDriveMotor
+    || usesMotorLeft || usesMotorRight || usesStop
+    || usesForwardContinuous || usesBackwardContinuous
+    || usesTurnLeftContinuous || usesTurnRightContinuous
+    || usesForward || usesBackward || usesTurnLeft || usesTurnRight || usesTurnAngle
+    || usesDistance || usesLineLeft || usesLineRight
+    || usesLed || usesBuzzer || usesServo;
+
+  const usesLeftIn1 = usesMotorRuntimePins || /\bLEFT_IN1\b/.test(combinedCode);
+  const usesLeftIn2 = usesMotorRuntimePins || /\bLEFT_IN2\b/.test(combinedCode);
+  const usesLeftEn = usesMotorRuntimePins || /\bLEFT_EN\b/.test(combinedCode);
+  const usesRightIn1 = usesMotorRuntimePins || /\bRIGHT_IN1\b/.test(combinedCode);
+  const usesRightIn2 = usesMotorRuntimePins || /\bRIGHT_IN2\b/.test(combinedCode);
+  const usesRightEn = usesMotorRuntimePins || /\bRIGHT_EN\b/.test(combinedCode);
+
+  const usesTrigPin = (usesDistance && !provides.has("distance") && !disables.has("trig")) || /\bTRIG_PIN\b/.test(combinedCode);
+  const usesEchoPin = (usesDistance && !provides.has("distance")) || /\bECHO_PIN\b/.test(combinedCode);
+  const usesLineLeftPin = usesLineLeft || /\bLINE_LEFT_PIN\b/.test(combinedCode);
+  const usesLineRightPin = usesLineRight || /\bLINE_RIGHT_PIN\b/.test(combinedCode);
+  const usesLedPin = (usesLed && !disables.has("led")) || /\bLED_PIN\b/.test(combinedCode);
+  const usesBuzzerPin = (usesBuzzer && !disables.has("buzzer")) || /\bBUZZER_PIN\b/.test(combinedCode);
+  const usesServoPin = usesServoLib || /\bSERVO_PIN\b/.test(combinedCode);
+
+  const usesLedActiveLow = isStm32 && (usesLed || /\bLED_ACTIVE_LOW\b/.test(combinedCode));
+  const usesMotorPwmConsts = (isEsp32 && usesMotorRuntimePins) || /\b(MOTOR_PWM_FREQUENCY|MOTOR_PWM_RESOLUTION)\b/.test(combinedCode);
+  const usesLedcAttach = isEsp32 && (usesMotorRuntimePins || (usesBuzzer && !disables.has("buzzer")) || /\bctLedcAttach\s*\(/.test(combinedCode));
+  const usesLedcWrite = isEsp32 && (usesDriveMotor || /\bctLedcWrite\s*\(/.test(combinedCode));
+  const usesLedcChannels = isEsp32 && (usesLedcAttach || usesLedcWrite || (usesBuzzer && !disables.has("buzzer")) || /\bctLedcPinToChannel\b/.test(combinedCode));
+  const usesLedcV3 = isEsp32 && (usesMotorPwmConsts || usesLedcAttach || usesLedcWrite || usesLedcChannels || (usesBuzzer && !disables.has("buzzer")) || /\bCT_LEDC_IS_V3\b/.test(combinedCode));
+
+  const usesInvertMotor = usesDriveMotor || /\b(INVERT_LEFT_MOTOR|INVERT_RIGHT_MOTOR)\b/.test(combinedCode);
+  const usesTurnMsPerDegree = usesTurnAngle || usesCalibrate || /\bTURN_MS_PER_DEGREE\b/.test(combinedCode);
+  const usesMotorScales = usesDriveMotor || usesCalibrate || /\b(LEFT_SCALE|RIGHT_SCALE)\b/.test(combinedCode);
+
+  const usesBluetooth = /\bBT_SERIAL\b/.test(combinedCode);
+  const usesGpioWrite = /\bgpioWrite\s*\(/.test(userCode);
+  const usesGpioRead = /\bgpioRead\s*\(/.test(userCode);
+  const usesGpioPwm = /\bgpioPwm\s*\(/.test(userCode);
+  const usesDistancePins = /\bctDistancePins\s*\(/.test(userCode);
+  const usesDigitalLineRead = /\bctDigitalLineRead\s*\(/.test(userCode);
+  const usesI2cHum = /\bct(Humidity|Temperature)\s*\(/.test(userCode);
+  const usesProgramHelpers = PROGRAM_HELPER_USED.test(userCode);
+  const usesPs4 = PS4_USED_RE.test(userCode);
+  const usesStringHeader = (usesLed && !disables.has("led"))
+    || /\b(strcmp|strncmp|strlen|strcpy|strncpy|strcat|memcpy|memset|memcmp|strchr|strstr)\s*\(/.test(combinedCode);
+
+  const usesBegin = usesMotorRuntimePins
+    || (usesDistance && !provides.has("distance"))
+    || usesLineLeft
+    || usesLineRight
+    || (usesLed && !disables.has("led"))
+    || (usesBuzzer && !disables.has("buzzer"));
+
+  return {
+    usesCalibrate, usesSetMotorPins,
+    usesTurnLeftAngle, usesTurnRightAngle, usesTurnAngle,
+    usesForward, usesBackward, usesTurnLeft, usesTurnRight,
+    usesForwardContinuous, usesBackwardContinuous, usesTurnLeftContinuous, usesTurnRightContinuous,
+    usesDirectionSpeed, usesStop, usesMotorLeft, usesMotorRight, usesDriveMotor, usesMotorRuntimePins,
+    usesDistance, usesLineLeft, usesLineRight, usesLed, usesBuzzer, usesServo, usesServoLib,
+    usesAnyRobotMethod, usesBegin,
+    usesLeftIn1, usesLeftIn2, usesLeftEn, usesRightIn1, usesRightIn2, usesRightEn,
+    usesTrigPin, usesEchoPin, usesLineLeftPin, usesLineRightPin, usesLedPin, usesBuzzerPin, usesServoPin,
+    usesLedActiveLow, usesMotorPwmConsts, usesLedcV3, usesLedcChannels, usesLedcAttach, usesLedcWrite,
+    usesInvertMotor, usesTurnMsPerDegree, usesMotorScales,
+    usesBluetooth, usesGpioWrite, usesGpioRead, usesGpioPwm,
+    usesDistancePins, usesDigitalLineRead, usesI2cHum, usesProgramHelpers, usesPs4, usesStringHeader,
+  };
+}
+
+function createFullUsage(profile) {
+  const isEsp32 = profile.platform === "esp32";
+  const isStm32 = profile.platform === "stm32";
+  return {
+    usesCalibrate: true, usesSetMotorPins: true,
+    usesTurnLeftAngle: true, usesTurnRightAngle: true, usesTurnAngle: true,
+    usesForward: true, usesBackward: true, usesTurnLeft: true, usesTurnRight: true,
+    usesForwardContinuous: true, usesBackwardContinuous: true, usesTurnLeftContinuous: true, usesTurnRightContinuous: true,
+    usesDirectionSpeed: isStm32, usesStop: true, usesMotorLeft: true, usesMotorRight: true, usesDriveMotor: true, usesMotorRuntimePins: true,
+    usesDistance: true, usesLineLeft: true, usesLineRight: true, usesLed: true, usesBuzzer: true, usesServo: true, usesServoLib: true,
+    usesAnyRobotMethod: true, usesBegin: true,
+    usesLeftIn1: true, usesLeftIn2: true, usesLeftEn: true, usesRightIn1: true, usesRightIn2: true, usesRightEn: true,
+    usesTrigPin: true, usesEchoPin: true, usesLineLeftPin: true, usesLineRightPin: true, usesLedPin: true, usesBuzzerPin: true, usesServoPin: true,
+    usesLedActiveLow: isStm32, usesMotorPwmConsts: isEsp32, usesLedcV3: isEsp32, usesLedcChannels: isEsp32, usesLedcAttach: isEsp32, usesLedcWrite: isEsp32,
+    usesInvertMotor: true, usesTurnMsPerDegree: true, usesMotorScales: true,
+    usesBluetooth: true, usesGpioWrite: true, usesGpioRead: true, usesGpioPwm: true,
+    usesDistancePins: true, usesDigitalLineRead: true, usesI2cHum: false, usesProgramHelpers: false, usesPs4: false, usesStringHeader: true,
+  };
+}
+
+export function buildArduinoHardwareHeader(config, parts = null, usage = null) {
   const profile = getHardwareProfile(config.profileId);
   const p = config.pins;
   const s = config.sensors;
@@ -417,173 +546,179 @@ export function buildArduinoHardwareHeader(config, parts = null) {
   const isEsp32 = profile.platform === "esp32";
   const isStm32 = profile.platform === "stm32";
   const pin = value => String(value);
+  const u = usage || createFullUsage(profile);
 
-  const pwmSection = isStm32
-    ? `// STM32 (STM32duino): analogWrite() 8 bit; ENA/ENB phải ở chân có kênh PWM của timer (xem khối của mạch).\n#define LED_ACTIVE_LOW ${profile.ledActiveLow ? 1 : 0}\n`
-    : isEsp32
-    ? `// ESP32 / ESP32-S3: tuong thich ca Arduino-ESP32 core 2.x (Bluepad32) va 3.x.
-const uint32_t MOTOR_PWM_FREQUENCY = ${m.pwmFrequency};
-const uint8_t MOTOR_PWM_RESOLUTION = ${m.pwmResolution};
-#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
-  #define CT_LEDC_IS_V3 1
-#else
-  #define CT_LEDC_IS_V3 0
-#endif
-static int8_t ctLedcPinToChannel[48] = {
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1
-};
-static uint8_t ctLedcNextChannel = 0;
-static inline bool ctLedcAttach(int pin, uint32_t freq, uint8_t res) {
-#if CT_LEDC_IS_V3
-  return ledcAttach(pin, freq, res);
-#else
-  if (pin < 0 || pin >= 48) return false;
-  int8_t ch = ctLedcPinToChannel[pin];
-  if (ch < 0) {
-    if (ctLedcNextChannel >= 16) return false;
-    ch = (int8_t)(ctLedcNextChannel++);
-    ctLedcPinToChannel[pin] = ch;
-  }
-  if (ledcSetup((uint8_t)ch, freq, res) == 0) return false;
-  ledcAttachPin((uint8_t)pin, (uint8_t)ch);
-  return true;
-#endif
-}
-static inline void ctLedcWrite(int pin, uint32_t duty) {
-#if CT_LEDC_IS_V3
-  ledcWrite(pin, duty);
-#else
-  if (pin >= 0 && pin < 48 && ctLedcPinToChannel[pin] >= 0) {
-    ledcWrite((uint8_t)ctLedcPinToChannel[pin], duty);
-  }
-#endif
-}
-`
-    : `// Arduino UNO R3 / Nano Classic: analogWrite(); ENA/ENB phải ở chân PWM 3, 5, 6, 9, 10 hoặc 11.\n`;
+  const sections = [];
+  sections.push(
+    `// CT ROBOT EDU - HARDWARE CONFIGURATION\n`
+    + `// Robot: ${config.robotType === ROBOT_TYPES.FOUR_WHEEL ? "4 bánh" : "2 bánh"}\n`
+    + `// Board: ${profile.board}\n`
+    + `// MCU: ${profile.mcu}\n`
+    + `// FQBN: ${profile.fqbn}\n`
+    + `// Hardware Profile: ${config.profileId}`
+  );
 
   const btDisabled = Boolean(parts?.disables?.has("bluetooth-uart"));
+  if (u.usesBluetooth) {
+    const btRxPin = profile.bluetoothPins?.rx ?? BT_RX_PIN;
+    const btTxPin = profile.bluetoothPins?.tx ?? BT_TX_PIN;
+    const btHeader = btDisabled
+      ? `// Bluetooth HC-05 bị tắt bởi mạch mở rộng.\n// Các khối Bluetooth vẫn biên dịch được nhưng không làm gì.\n${NO_BLUETOOTH_STUB}`
+      : isStm32
+      ? `// Bluetooth (HC-05/HC-06) qua ${profile.bluetoothUart || "UART"}; chân RX/TX theo từng mạch STM32.\n#define BT_RX_PIN ${btRxPin}\n#define BT_TX_PIN ${btTxPin}\nHardwareSerial BTSerial(BT_RX_PIN, BT_TX_PIN);\n#define BT_SERIAL BTSerial`
+      : isEsp32
+      ? `// Bluetooth (HC-05/HC-06) qua UART2; chân được chọn riêng cho board này.\n#define BT_SERIAL Serial2\n#define BT_RX_PIN ${btRxPin}\n#define BT_TX_PIN ${btTxPin}`
+      : `// Bluetooth (HC-05/HC-06) qua cổng Serial (D0/D1)\n#define BT_SERIAL Serial`;
+    sections.push(btHeader);
+  }
+
+  const motorPinLines = [];
+  if (u.usesLeftIn1) motorPinLines.push(`#define LEFT_IN1 ${pin(p.leftIn1)}`);
+  if (u.usesLeftIn2) motorPinLines.push(`#define LEFT_IN2 ${pin(p.leftIn2)}`);
+  if (u.usesLeftEn) motorPinLines.push(`#define LEFT_EN ${pin(p.leftEn)}`);
+  if (u.usesRightIn1) motorPinLines.push(`#define RIGHT_IN1 ${pin(p.rightIn1)}`);
+  if (u.usesRightIn2) motorPinLines.push(`#define RIGHT_IN2 ${pin(p.rightIn2)}`);
+  if (u.usesRightEn) motorPinLines.push(`#define RIGHT_EN ${pin(p.rightEn)}`);
+  if (motorPinLines.length) {
+    sections.push(`// Motor GPIO\n${motorPinLines.join("\n")}`);
+  }
+
+  const sensorPinLines = [];
+  if (u.usesTrigPin) sensorPinLines.push(`#define TRIG_PIN ${pin(s.trig)}`);
+  if (u.usesEchoPin) sensorPinLines.push(`#define ECHO_PIN ${pin(s.echo)}`);
+  if (u.usesLineLeftPin) sensorPinLines.push(`#define LINE_LEFT_PIN ${pin(s.lineLeft)}`);
+  if (u.usesLineRightPin) sensorPinLines.push(`#define LINE_RIGHT_PIN ${pin(s.lineRight)}`);
+  if (u.usesLedPin) sensorPinLines.push(`#define LED_PIN ${pin(s.led)}`);
+  if (u.usesBuzzerPin) sensorPinLines.push(`#define BUZZER_PIN ${pin(s.buzzer)}`);
+  if (u.usesServoPin) sensorPinLines.push(`#define SERVO_PIN ${pin(s.servo)}`);
+  if (sensorPinLines.length) {
+    sections.push(`// Sensor / accessory GPIO\n${sensorPinLines.join("\n")}`);
+  }
+
   const disableDefines = ["led", "buzzer", "trig"]
     .filter(item => parts?.disables?.has(item))
-    .map(item => `#define CT_NO_${item.toUpperCase()}`)
-    .join("\n");
-  const btRxPin = profile.bluetoothPins?.rx ?? BT_RX_PIN;
-  const btTxPin = profile.bluetoothPins?.tx ?? BT_TX_PIN;
-  const btHeader = btDisabled
-    ? `// Bluetooth HC-05 bị tắt bởi mạch mở rộng.\n// Các khối Bluetooth vẫn biên dịch được nhưng không làm gì.\n${NO_BLUETOOTH_STUB}\n`
-    : isStm32
-    ? `// Bluetooth (HC-05/HC-06) qua ${profile.bluetoothUart || "UART"}; chân RX/TX theo từng mạch STM32.\n#define BT_RX_PIN ${btRxPin}\n#define BT_TX_PIN ${btTxPin}\nHardwareSerial BTSerial(BT_RX_PIN, BT_TX_PIN);\n#define BT_SERIAL BTSerial\n\n`
-    : isEsp32
-    ? `// Bluetooth (HC-05/HC-06) qua UART2; chân được chọn riêng cho board này.\n#define BT_SERIAL Serial2\n#define BT_RX_PIN ${btRxPin}\n#define BT_TX_PIN ${btTxPin}\n\n`
-    : `// Bluetooth (HC-05/HC-06) qua cổng Serial (D0/D1)\n#define BT_SERIAL Serial\n\n`;
+    .filter(item => (item === "led" && u.usesLed) || (item === "buzzer" && u.usesBuzzer) || (item === "trig" && u.usesDistance))
+    .map(item => `#define CT_NO_${item.toUpperCase()}`);
+  if (disableDefines.length) {
+    sections.push(`// Tính năng không có trên board này\n${disableDefines.join("\n")}`);
+  }
 
-  return `// CT ROBOT EDU - HARDWARE CONFIGURATION\n// Robot: ${config.robotType === ROBOT_TYPES.FOUR_WHEEL ? "4 bánh" : "2 bánh"}\n// Board: ${profile.board}\n// MCU: ${profile.mcu}\n// FQBN: ${profile.fqbn}\n// Hardware Profile: ${config.profileId}\n\n${btHeader}// Motor GPIO\n#define LEFT_IN1 ${pin(p.leftIn1)}\n#define LEFT_IN2 ${pin(p.leftIn2)}\n#define LEFT_EN ${pin(p.leftEn)}\n#define RIGHT_IN1 ${pin(p.rightIn1)}\n#define RIGHT_IN2 ${pin(p.rightIn2)}\n#define RIGHT_EN ${pin(p.rightEn)}\n\n// Sensor / accessory GPIO\n#define TRIG_PIN ${pin(s.trig)}\n#define ECHO_PIN ${pin(s.echo)}\n#define LINE_LEFT_PIN ${pin(s.lineLeft)}\n#define LINE_RIGHT_PIN ${pin(s.lineRight)}\n#define LED_PIN ${pin(s.led)}\n#define BUZZER_PIN ${pin(s.buzzer)}\n#define SERVO_PIN ${pin(s.servo)}\n${disableDefines ? `\n// Tính năng không có trên board này\n${disableDefines}\n` : ""}\n${pwmSection}\nconst bool INVERT_LEFT_MOTOR = ${m.invertLeft ? "true" : "false"};\nconst bool INVERT_RIGHT_MOTOR = ${m.invertRight ? "true" : "false"};\nfloat TURN_MS_PER_DEGREE = ${m.turnMsPerDegree};\nint LEFT_SCALE = ${m.leftScale};\nint RIGHT_SCALE = ${m.rightScale};\n\n`;
+  if (u.usesLedActiveLow) {
+    sections.push(`// STM32 (STM32duino): analogWrite() 8 bit; ENA/ENB phải ở chân có kênh PWM của timer.\n#define LED_ACTIVE_LOW ${profile.ledActiveLow ? 1 : 0}`);
+  }
+
+  if (isEsp32 && (u.usesMotorPwmConsts || u.usesLedcV3 || u.usesLedcChannels || u.usesLedcAttach || u.usesLedcWrite)) {
+    const pwmLines = ["// ESP32 / ESP32-S3: tuong thich ca Arduino-ESP32 core 2.x (Bluepad32) va 3.x."];
+    if (u.usesMotorPwmConsts) {
+      pwmLines.push(`const uint32_t MOTOR_PWM_FREQUENCY = ${m.pwmFrequency};`);
+      pwmLines.push(`const uint8_t MOTOR_PWM_RESOLUTION = ${m.pwmResolution};`);
+    }
+    if (u.usesLedcV3) {
+      pwmLines.push(
+        `#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3\n`
+        + `  #define CT_LEDC_IS_V3 1\n`
+        + `#else\n`
+        + `  #define CT_LEDC_IS_V3 0\n`
+        + `#endif`
+      );
+    }
+    if (u.usesLedcChannels) {
+      pwmLines.push(
+        `static int8_t ctLedcPinToChannel[48] = {\n`
+        + `  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,\n`
+        + `  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,\n`
+        + `  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1\n`
+        + `};\n`
+        + `static uint8_t ctLedcNextChannel = 0;`
+      );
+    }
+    if (u.usesLedcAttach) {
+      pwmLines.push(
+        `static inline bool ctLedcAttach(int pin, uint32_t freq, uint8_t res) {\n`
+        + `#if CT_LEDC_IS_V3\n`
+        + `  return ledcAttach(pin, freq, res);\n`
+        + `#else\n`
+        + `  if (pin < 0 || pin >= 48) return false;\n`
+        + `  int8_t ch = ctLedcPinToChannel[pin];\n`
+        + `  if (ch < 0) {\n`
+        + `    if (ctLedcNextChannel >= 16) return false;\n`
+        + `    ch = (int8_t)(ctLedcNextChannel++);\n`
+        + `    ctLedcPinToChannel[pin] = ch;\n`
+        + `  }\n`
+        + `  if (ledcSetup((uint8_t)ch, freq, res) == 0) return false;\n`
+        + `  ledcAttachPin((uint8_t)pin, (uint8_t)ch);\n`
+        + `  return true;\n`
+        + `#endif\n`
+        + `}`
+      );
+    }
+    if (u.usesLedcWrite) {
+      pwmLines.push(
+        `static inline void ctLedcWrite(int pin, uint32_t duty) {\n`
+        + `#if CT_LEDC_IS_V3\n`
+        + `  ledcWrite(pin, duty);\n`
+        + `#else\n`
+        + `  if (pin >= 0 && pin < 48 && ctLedcPinToChannel[pin] >= 0) {\n`
+        + `    ledcWrite((uint8_t)ctLedcPinToChannel[pin], duty);\n`
+        + `  }\n`
+        + `#endif\n`
+        + `}`
+      );
+    }
+    sections.push(pwmLines.join("\n"));
+  }
+
+  const calLines = [];
+  if (u.usesInvertMotor) {
+    calLines.push(`const bool INVERT_LEFT_MOTOR = ${m.invertLeft ? "true" : "false"};`);
+    calLines.push(`const bool INVERT_RIGHT_MOTOR = ${m.invertRight ? "true" : "false"};`);
+  }
+  if (u.usesTurnMsPerDegree) {
+    calLines.push(`float TURN_MS_PER_DEGREE = ${m.turnMsPerDegree};`);
+  }
+  if (u.usesMotorScales) {
+    calLines.push(`int LEFT_SCALE = ${m.leftScale};`);
+    calLines.push(`int RIGHT_SCALE = ${m.rightScale};`);
+  }
+  if (calLines.length) {
+    sections.push(calLines.join("\n"));
+  }
+
+  return `${sections.join("\n\n")}\n\n`;
 }
 
-const AVR_ROBOT_RUNTIME = `// ===== Robot API cho Arduino UNO R3 / Nano Classic =====
-// Tốc độ: -100..100 (%). Thời gian: giây.
-struct RobotAPI {
-  void calibrate(float turnMsPerDegree, int leftPct, int rightPct) {
+function buildRobotRuntime(profile, usage, parts = null) {
+  const isEsp32 = profile.platform === "esp32";
+  const isStm32 = profile.platform === "stm32";
+  const provides = parts?.provides || new Set();
+  const disables = parts?.disables || new Set();
+  const u = usage;
+
+  const chunks = [];
+
+  if (u.usesAnyRobotMethod) {
+    const label = isEsp32
+      ? "// ===== Robot API cho ESP32 / ESP32-S3 =====\n"
+      : isStm32
+      ? "// ===== Robot API cho STM32 (STM32duino) =====\n"
+      : "// ===== Robot API cho Arduino UNO R3 / Nano Classic =====\n";
+
+    const members = [];
+
+    if (u.usesCalibrate) {
+      members.push(
+`  void calibrate(float turnMsPerDegree, int leftPct, int rightPct) {
     TURN_MS_PER_DEGREE = turnMsPerDegree;
     LEFT_SCALE = constrain(leftPct, 10, 200);
     RIGHT_SCALE = constrain(rightPct, 10, 200);
-  }
+  }`
+      );
+    }
 
-  void driveMotor(int in1, int in2, int en, int speed, bool invert, int scale) {
-    speed = constrain(speed, -100, 100);
-    speed = constrain(speed * scale / 100, -100, 100);
-    if (invert) speed = -speed;
-    const int pwm = map(abs(speed), 0, 100, 0, 255);
-    if (speed > 0) { digitalWrite(in1, HIGH); digitalWrite(in2, LOW); }
-    else if (speed < 0) { digitalWrite(in1, LOW); digitalWrite(in2, HIGH); }
-    else { digitalWrite(in1, LOW); digitalWrite(in2, LOW); }
-    if (en >= 0) analogWrite(en, pwm);
-  }
-
-  void begin() {
-#ifndef CT_NO_MOTORS
-    pinMode(LEFT_IN1, OUTPUT); pinMode(LEFT_IN2, OUTPUT); pinMode(LEFT_EN, OUTPUT);
-    pinMode(RIGHT_IN1, OUTPUT); pinMode(RIGHT_IN2, OUTPUT); pinMode(RIGHT_EN, OUTPUT);
-#endif
-    pinMode(TRIG_PIN, OUTPUT); pinMode(ECHO_PIN, INPUT);
-    pinMode(LINE_LEFT_PIN, INPUT); pinMode(LINE_RIGHT_PIN, INPUT);
-    pinMode(LED_PIN, OUTPUT); pinMode(BUZZER_PIN, OUTPUT);
-    digitalWrite(TRIG_PIN, LOW);
-#ifndef CT_NO_MOTORS
-    stop();
-#endif
-  }
-
-  int pLeftIn1 = LEFT_IN1;
-  int pLeftIn2 = LEFT_IN2;
-  int pLeftEn = LEFT_EN;
-  int pRightIn1 = RIGHT_IN1;
-  int pRightIn2 = RIGHT_IN2;
-  int pRightEn = RIGHT_EN;
-
-  void setMotorPins(int l1, int l2, int le, int r1, int r2, int re) {
-    pLeftIn1 = l1; pLeftIn2 = l2; pLeftEn = le;
-    pRightIn1 = r1; pRightIn2 = r2; pRightEn = re;
-    pinMode(pLeftIn1, OUTPUT); pinMode(pLeftIn2, OUTPUT);
-    pinMode(pRightIn1, OUTPUT); pinMode(pRightIn2, OUTPUT);
-    if (pLeftEn >= 0) pinMode(pLeftEn, OUTPUT);
-    if (pRightEn >= 0) pinMode(pRightEn, OUTPUT);
-#if defined(ESP32)
-    if (pLeftEn >= 0) ctLedcAttach(pLeftEn, MOTOR_PWM_FREQUENCY, MOTOR_PWM_RESOLUTION);
-    if (pRightEn >= 0) ctLedcAttach(pRightEn, MOTOR_PWM_FREQUENCY, MOTOR_PWM_RESOLUTION);
-#endif
-    stop();
-  }
-
-  void motorLeft(int speed) { driveMotor(pLeftIn1, pLeftIn2, pLeftEn, speed, INVERT_LEFT_MOTOR, LEFT_SCALE); }
-  void motorRight(int speed) { driveMotor(pRightIn1, pRightIn2, pRightEn, speed, INVERT_RIGHT_MOTOR, RIGHT_SCALE); }
-  void stop() { motorLeft(0); motorRight(0); }
-
-  void forwardContinuous(int s) { motorLeft(s); motorRight(s); }
-  void backwardContinuous(int s) { motorLeft(-s); motorRight(-s); }
-  void turnLeftContinuous(int s) { motorLeft(-s); motorRight(s); }
-  void turnRightContinuous(int s) { motorLeft(s); motorRight(-s); }
-
-  void forward(int s, float sec) { forwardContinuous(s); delay((unsigned long)(max(0.0f, sec) * 1000)); stop(); }
-  void backward(int s, float sec) { backwardContinuous(s); delay((unsigned long)(max(0.0f, sec) * 1000)); stop(); }
-  void turnLeft(int s, float sec) { turnLeftContinuous(s); delay((unsigned long)(max(0.0f, sec) * 1000)); stop(); }
-  void turnRight(int s, float sec) { turnRightContinuous(s); delay((unsigned long)(max(0.0f, sec) * 1000)); stop(); }
-
-  void turnLeftAngle(int s, int deg) { turnLeftContinuous(s); delay((unsigned long)(max(0, deg) * TURN_MS_PER_DEGREE)); stop(); }
-  void turnRightAngle(int s, int deg) { turnRightContinuous(s); delay((unsigned long)(max(0, deg) * TURN_MS_PER_DEGREE)); stop(); }
-
-  int distance() {
-    digitalWrite(TRIG_PIN, LOW); delayMicroseconds(2);
-    digitalWrite(TRIG_PIN, HIGH); delayMicroseconds(10);
-    digitalWrite(TRIG_PIN, LOW);
-    const unsigned long us = pulseIn(ECHO_PIN, HIGH, 30000UL);
-    if (us == 0) return 400;
-    return (int)(us / 58UL);
-  }
-  int lineLeft() { return digitalRead(LINE_LEFT_PIN); }
-  int lineRight() { return digitalRead(LINE_RIGHT_PIN); }
-
-  void led(const char* state) { digitalWrite(LED_PIN, strcmp(state, "ON") == 0 ? HIGH : LOW); }
-  void buzzer(int freq) { if (freq > 0) tone(BUZZER_PIN, freq, 200); else noTone(BUZZER_PIN); }
-  void servo(int angle) { SERVO_WRITE(constrain(angle, 0, 180)); }
-} robot;
-
-void gpioWrite(int pin, int state) { pinMode(pin, OUTPUT); digitalWrite(pin, state); }
-int gpioRead(int pin) { pinMode(pin, INPUT); return digitalRead(pin); }
-void gpioPwm(int pin, int percent) { pinMode(pin, OUTPUT); analogWrite(pin, map(constrain(percent, 0, 100), 0, 100, 0, 255)); }
-`;
-
-const ESP32_ROBOT_RUNTIME = `// ===== Robot API cho ESP32 / ESP32-S3 =====
-// Yêu cầu Arduino-ESP32 core 3.x: LEDC được gắn trực tiếp với GPIO.
-struct RobotAPI {
-  void calibrate(float turnMsPerDegree, int leftPct, int rightPct) {
-    TURN_MS_PER_DEGREE = turnMsPerDegree;
-    LEFT_SCALE = constrain(leftPct, 10, 200);
-    RIGHT_SCALE = constrain(rightPct, 10, 200);
-  }
-
-  void driveMotor(int in1, int in2, int en, int speed, bool invert, int scale) {
+    if (u.usesDriveMotor) {
+      if (isEsp32) {
+        members.push(
+`  void driveMotor(int in1, int in2, int en, int speed, bool invert, int scale) {
     speed = constrain(speed, -100, 100);
     speed = constrain(speed * scale / 100, -100, 100);
     if (invert) speed = -speed;
@@ -593,83 +728,139 @@ struct RobotAPI {
     else if (speed < 0) { digitalWrite(in1, LOW); digitalWrite(in2, HIGH); }
     else { digitalWrite(in1, LOW); digitalWrite(in2, LOW); }
     if (en >= 0) ctLedcWrite(en, duty);
-  }
-
-  void begin() {
-#ifndef CT_NO_MOTORS
-    pinMode(LEFT_IN1, OUTPUT); pinMode(LEFT_IN2, OUTPUT);
-    pinMode(RIGHT_IN1, OUTPUT); pinMode(RIGHT_IN2, OUTPUT);
-#endif
-    pinMode(ECHO_PIN, INPUT);
-    pinMode(LINE_LEFT_PIN, INPUT); pinMode(LINE_RIGHT_PIN, INPUT);
-#ifndef CT_NO_TRIG
-    pinMode(TRIG_PIN, OUTPUT); digitalWrite(TRIG_PIN, LOW);
-#endif
-#ifndef CT_NO_LED
-    pinMode(LED_PIN, OUTPUT);
-#endif
-#ifndef CT_NO_BUZZER
-    pinMode(BUZZER_PIN, OUTPUT);
-#endif
-#ifndef CT_NO_MOTORS
-    const bool leftPwmReady = ctLedcAttach(LEFT_EN, MOTOR_PWM_FREQUENCY, MOTOR_PWM_RESOLUTION);
-    const bool rightPwmReady = ctLedcAttach(RIGHT_EN, MOTOR_PWM_FREQUENCY, MOTOR_PWM_RESOLUTION);
-#else
-    const bool leftPwmReady = true;
-    const bool rightPwmReady = true;
-#endif
-#ifndef CT_NO_BUZZER
-    const bool buzzerPwmReady = ctLedcAttach(BUZZER_PIN, 2000, 10);
-#else
-    const bool buzzerPwmReady = true;
-#endif
-    if (!leftPwmReady || !rightPwmReady || !buzzerPwmReady) {
-      Serial.println("ERROR: Khong the khoi tao LEDC. Kiem tra GPIO va cau hinh PWM.");
+  }`
+        );
+      } else {
+        members.push(
+`  void driveMotor(int in1, int in2, int en, int speed, bool invert, int scale) {
+    speed = constrain(speed, -100, 100);
+    speed = constrain(speed * scale / 100, -100, 100);
+    if (invert) speed = -speed;
+    const int pwm = map(abs(speed), 0, 100, 0, 255);
+    if (speed > 0) { digitalWrite(in1, HIGH); digitalWrite(in2, LOW); }
+    else if (speed < 0) { digitalWrite(in1, LOW); digitalWrite(in2, HIGH); }
+    else { digitalWrite(in1, LOW); digitalWrite(in2, LOW); }
+    if (en >= 0) analogWrite(en, pwm);
+  }`
+        );
+      }
     }
-#ifndef CT_NO_MOTORS
-    stop();
-#endif
-  }
 
-  int pLeftIn1 = LEFT_IN1;
+    if (u.usesBegin) {
+      const beginLines = [];
+      if (u.usesMotorRuntimePins) {
+        beginLines.push(`    pinMode(LEFT_IN1, OUTPUT); pinMode(LEFT_IN2, OUTPUT);`);
+        beginLines.push(`    pinMode(RIGHT_IN1, OUTPUT); pinMode(RIGHT_IN2, OUTPUT);`);
+        if (!isEsp32) {
+          beginLines.push(`    pinMode(LEFT_EN, OUTPUT); pinMode(RIGHT_EN, OUTPUT);`);
+        }
+      }
+      if (u.usesDistance && !provides.has("distance")) {
+        beginLines.push(`    pinMode(ECHO_PIN, INPUT);`);
+        if (!disables.has("trig")) {
+          beginLines.push(`    pinMode(TRIG_PIN, OUTPUT); digitalWrite(TRIG_PIN, LOW);`);
+        }
+      }
+      if (u.usesLineLeft) beginLines.push(`    pinMode(LINE_LEFT_PIN, INPUT);`);
+      if (u.usesLineRight) beginLines.push(`    pinMode(LINE_RIGHT_PIN, INPUT);`);
+      if (u.usesLed && !disables.has("led")) {
+        beginLines.push(`    pinMode(LED_PIN, OUTPUT);`);
+        if (isStm32) beginLines.push(`    led("OFF");`);
+      }
+      if (u.usesBuzzer && !disables.has("buzzer")) {
+        beginLines.push(`    pinMode(BUZZER_PIN, OUTPUT);`);
+      }
+      if (isEsp32) {
+        const pwmChecks = [];
+        if (u.usesMotorRuntimePins) {
+          beginLines.push(`    const bool leftPwmReady = ctLedcAttach(LEFT_EN, MOTOR_PWM_FREQUENCY, MOTOR_PWM_RESOLUTION);`);
+          beginLines.push(`    const bool rightPwmReady = ctLedcAttach(RIGHT_EN, MOTOR_PWM_FREQUENCY, MOTOR_PWM_RESOLUTION);`);
+          pwmChecks.push("!leftPwmReady", "!rightPwmReady");
+        }
+        if (u.usesBuzzer && !disables.has("buzzer")) {
+          beginLines.push(`    const bool buzzerPwmReady = ctLedcAttach(BUZZER_PIN, 2000, 10);`);
+          pwmChecks.push("!buzzerPwmReady");
+        }
+        if (pwmChecks.length) {
+          beginLines.push(`    if (${pwmChecks.join(" || ")}) {\n      Serial.println("ERROR: Khong the khoi tao LEDC. Kiem tra GPIO va cau hinh PWM.");\n    }`);
+        }
+      }
+      if (u.usesMotorRuntimePins) {
+        beginLines.push(`    stop();`);
+      }
+      if (beginLines.length) {
+        members.push(`  void begin() {\n${beginLines.join("\n")}\n  }`);
+      }
+    }
+
+    if (u.usesMotorRuntimePins) {
+      members.push(
+`  int pLeftIn1 = LEFT_IN1;
   int pLeftIn2 = LEFT_IN2;
   int pLeftEn = LEFT_EN;
   int pRightIn1 = RIGHT_IN1;
   int pRightIn2 = RIGHT_IN2;
-  int pRightEn = RIGHT_EN;
+  int pRightEn = RIGHT_EN;`
+      );
+    }
 
-  void setMotorPins(int l1, int l2, int le, int r1, int r2, int re) {
+    if (u.usesSetMotorPins) {
+      const esp32Attach = isEsp32
+        ? `\n    if (pLeftEn >= 0) ctLedcAttach(pLeftEn, MOTOR_PWM_FREQUENCY, MOTOR_PWM_RESOLUTION);\n    if (pRightEn >= 0) ctLedcAttach(pRightEn, MOTOR_PWM_FREQUENCY, MOTOR_PWM_RESOLUTION);`
+        : "";
+      members.push(
+`  void setMotorPins(int l1, int l2, int le, int r1, int r2, int re) {
     pLeftIn1 = l1; pLeftIn2 = l2; pLeftEn = le;
     pRightIn1 = r1; pRightIn2 = r2; pRightEn = re;
     pinMode(pLeftIn1, OUTPUT); pinMode(pLeftIn2, OUTPUT);
     pinMode(pRightIn1, OUTPUT); pinMode(pRightIn2, OUTPUT);
     if (pLeftEn >= 0) pinMode(pLeftEn, OUTPUT);
-    if (pRightEn >= 0) pinMode(pRightEn, OUTPUT);
-#if defined(ESP32)
-    if (pLeftEn >= 0) ctLedcAttach(pLeftEn, MOTOR_PWM_FREQUENCY, MOTOR_PWM_RESOLUTION);
-    if (pRightEn >= 0) ctLedcAttach(pRightEn, MOTOR_PWM_FREQUENCY, MOTOR_PWM_RESOLUTION);
-#endif
+    if (pRightEn >= 0) pinMode(pRightEn, OUTPUT);${esp32Attach}
     stop();
-  }
+  }`
+      );
+    }
 
-  void motorLeft(int speed) { driveMotor(pLeftIn1, pLeftIn2, pLeftEn, speed, INVERT_LEFT_MOTOR, LEFT_SCALE); }
-  void motorRight(int speed) { driveMotor(pRightIn1, pRightIn2, pRightEn, speed, INVERT_RIGHT_MOTOR, RIGHT_SCALE); }
-  void stop() { motorLeft(0); motorRight(0); }
+    if (u.usesMotorLeft) members.push(`  void motorLeft(int speed) { driveMotor(pLeftIn1, pLeftIn2, pLeftEn, speed, INVERT_LEFT_MOTOR, LEFT_SCALE); }`);
+    if (u.usesMotorRight) members.push(`  void motorRight(int speed) { driveMotor(pRightIn1, pRightIn2, pRightEn, speed, INVERT_RIGHT_MOTOR, RIGHT_SCALE); }`);
+    if (u.usesStop) members.push(`  void stop() { motorLeft(0); motorRight(0); }`);
 
-  void forwardContinuous(int s) { motorLeft(s); motorRight(s); }
-  void backwardContinuous(int s) { motorLeft(-s); motorRight(-s); }
-  void turnLeftContinuous(int s) { motorLeft(-s); motorRight(s); }
-  void turnRightContinuous(int s) { motorLeft(s); motorRight(-s); }
+    if (u.usesDirectionSpeed) {
+      members.push(`  int directionSpeed(int s) { return constrain(s, 0, 100); }`);
+    }
+    if (u.usesForwardContinuous) {
+      members.push(isStm32
+        ? `  void forwardContinuous(int s) { s = directionSpeed(s); motorLeft(s); motorRight(s); }`
+        : `  void forwardContinuous(int s) { motorLeft(s); motorRight(s); }`);
+    }
+    if (u.usesBackwardContinuous) {
+      members.push(isStm32
+        ? `  void backwardContinuous(int s) { s = directionSpeed(s); motorLeft(-s); motorRight(-s); }`
+        : `  void backwardContinuous(int s) { motorLeft(-s); motorRight(-s); }`);
+    }
+    if (u.usesTurnLeftContinuous) {
+      members.push(isStm32
+        ? `  void turnLeftContinuous(int s) { s = directionSpeed(s); motorLeft(-s); motorRight(s); }`
+        : `  void turnLeftContinuous(int s) { motorLeft(-s); motorRight(s); }`);
+    }
+    if (u.usesTurnRightContinuous) {
+      members.push(isStm32
+        ? `  void turnRightContinuous(int s) { s = directionSpeed(s); motorLeft(s); motorRight(-s); }`
+        : `  void turnRightContinuous(int s) { motorLeft(s); motorRight(-s); }`);
+    }
 
-  void forward(int s, float sec) { forwardContinuous(s); delay((unsigned long)(max(0.0f, sec) * 1000)); stop(); }
-  void backward(int s, float sec) { backwardContinuous(s); delay((unsigned long)(max(0.0f, sec) * 1000)); stop(); }
-  void turnLeft(int s, float sec) { turnLeftContinuous(s); delay((unsigned long)(max(0.0f, sec) * 1000)); stop(); }
-  void turnRight(int s, float sec) { turnRightContinuous(s); delay((unsigned long)(max(0.0f, sec) * 1000)); stop(); }
+    if (u.usesForward) members.push(`  void forward(int s, float sec) { forwardContinuous(s); delay((unsigned long)(max(0.0f, sec) * 1000)); stop(); }`);
+    if (u.usesBackward) members.push(`  void backward(int s, float sec) { backwardContinuous(s); delay((unsigned long)(max(0.0f, sec) * 1000)); stop(); }`);
+    if (u.usesTurnLeft) members.push(`  void turnLeft(int s, float sec) { turnLeftContinuous(s); delay((unsigned long)(max(0.0f, sec) * 1000)); stop(); }`);
+    if (u.usesTurnRight) members.push(`  void turnRight(int s, float sec) { turnRightContinuous(s); delay((unsigned long)(max(0.0f, sec) * 1000)); stop(); }`);
 
-  void turnLeftAngle(int s, int deg) { turnLeftContinuous(s); delay((unsigned long)(max(0, deg) * TURN_MS_PER_DEGREE)); stop(); }
-  void turnRightAngle(int s, int deg) { turnRightContinuous(s); delay((unsigned long)(max(0, deg) * TURN_MS_PER_DEGREE)); stop(); }
+    if (u.usesTurnLeftAngle) members.push(`  void turnLeftAngle(int s, int deg) { turnLeftContinuous(s); delay((unsigned long)(max(0, deg) * TURN_MS_PER_DEGREE)); stop(); }`);
+    if (u.usesTurnRightAngle) members.push(`  void turnRightAngle(int s, int deg) { turnRightContinuous(s); delay((unsigned long)(max(0, deg) * TURN_MS_PER_DEGREE)); stop(); }`);
 
-  int distance() {
+    if (u.usesDistance) {
+      if (isEsp32) {
+        members.push(
+`  int distance() {
 #if defined(CT_OVERRIDE_DISTANCE)
     return CT_OVERRIDE_DISTANCE();
 #elif defined(CT_NO_TRIG)
@@ -682,19 +873,47 @@ struct RobotAPI {
     if (us == 0) return 400;
     return (int)(us / 58UL);
 #endif
-  }
-  int lineLeft() { return digitalRead(LINE_LEFT_PIN); }
-  int lineRight() { return digitalRead(LINE_RIGHT_PIN); }
+  }`
+        );
+      } else {
+        members.push(
+`  int distance() {
+    digitalWrite(TRIG_PIN, LOW); delayMicroseconds(2);
+    digitalWrite(TRIG_PIN, HIGH); delayMicroseconds(10);
+    digitalWrite(TRIG_PIN, LOW);
+    const unsigned long us = pulseIn(ECHO_PIN, HIGH, 30000UL);
+    if (us == 0) return 400;
+    return (int)(us / 58UL);
+  }`
+        );
+      }
+    }
 
+    if (u.usesLineLeft) members.push(`  int lineLeft() { return digitalRead(LINE_LEFT_PIN); }`);
+    if (u.usesLineRight) members.push(`  int lineRight() { return digitalRead(LINE_RIGHT_PIN); }`);
+
+    if (u.usesLed) {
+      if (disables.has("led")) {
+        members.push(`  void led(const char* state) { (void)state; }`);
+      } else if (isStm32) {
+        members.push(
+`  // LED_ACTIVE_LOW = 1: LED sáng khi chân ở mức THẤP (LED PC13 trên Blue Pill / Black Pill).
   void led(const char* state) {
-#ifndef CT_NO_LED
-    digitalWrite(LED_PIN, strcmp(state, "ON") == 0 ? HIGH : LOW);
-#else
-    (void)state;
-#endif
-  }
-  void buzzer(int freq) {
-#ifndef CT_NO_BUZZER
+    const bool on = strcmp(state, "ON") == 0;
+    digitalWrite(LED_PIN, (on != (LED_ACTIVE_LOW != 0)) ? HIGH : LOW);
+  }`
+        );
+      } else {
+        members.push(`  void led(const char* state) { digitalWrite(LED_PIN, strcmp(state, "ON") == 0 ? HIGH : LOW); }`);
+      }
+    }
+
+    if (u.usesBuzzer) {
+      if (disables.has("buzzer")) {
+        members.push(`  void buzzer(int freq) { (void)freq; }`);
+      } else if (isEsp32) {
+        members.push(
+`  void buzzer(int freq) {
 #if CT_LEDC_IS_V3
     if (freq > 0) {
       ledcWriteTone(BUZZER_PIN, (double)freq);
@@ -715,156 +934,73 @@ struct RobotAPI {
       }
     }
 #endif
-#else
-    (void)freq;
-#endif
-  }
-  void servo(int angle) { SERVO_WRITE(constrain(angle, 0, 180)); }
-} robot;
+  }`
+        );
+      } else {
+        members.push(`  void buzzer(int freq) { if (freq > 0) tone(BUZZER_PIN, freq, 200); else noTone(BUZZER_PIN); }`);
+      }
+    }
 
-void gpioWrite(int pin, int state) { pinMode(pin, OUTPUT); digitalWrite(pin, state); }
-int gpioRead(int pin) { pinMode(pin, INPUT); return digitalRead(pin); }
-void gpioPwm(int pin, int percent) { pinMode(pin, OUTPUT); analogWrite(pin, map(constrain(percent, 0, 100), 0, 100, 0, 255)); }
-`;
+    if (u.usesServo) {
+      members.push(`  void servo(int angle) { SERVO_WRITE(constrain(angle, 0, 180)); }`);
+    }
 
-const STM32_ROBOT_RUNTIME = `// ===== Robot API cho STM32 (STM32duino) =====
-// Block di chuyển nhận tốc độ 0..100%; chiều quay do từng block quyết định.
-// driveMotor nội bộ vẫn nhận dấu +/- để đổi chiều từng bánh.
-struct RobotAPI {
-  void calibrate(float turnMsPerDegree, int leftPct, int rightPct) {
-    TURN_MS_PER_DEGREE = turnMsPerDegree;
-    LEFT_SCALE = constrain(leftPct, 10, 200);
-    RIGHT_SCALE = constrain(rightPct, 10, 200);
+    chunks.push(`${label}struct RobotAPI {\n${members.join("\n\n")}\n} robot;\n`);
   }
 
-  void driveMotor(int in1, int in2, int en, int speed, bool invert, int scale) {
-    speed = constrain(speed, -100, 100);
-    speed = constrain(speed * scale / 100, -100, 100);
-    if (invert) speed = -speed;
-    const int pwm = map(abs(speed), 0, 100, 0, 255);
-    if (speed > 0) { digitalWrite(in1, HIGH); digitalWrite(in2, LOW); }
-    else if (speed < 0) { digitalWrite(in1, LOW); digitalWrite(in2, HIGH); }
-    else { digitalWrite(in1, LOW); digitalWrite(in2, LOW); }
-    if (en >= 0) analogWrite(en, pwm);
+  const gpioHelpers = [];
+  if (u.usesGpioWrite) gpioHelpers.push(`void gpioWrite(int pin, int state) { pinMode(pin, OUTPUT); digitalWrite(pin, state); }`);
+  if (u.usesGpioRead) gpioHelpers.push(`int gpioRead(int pin) { pinMode(pin, INPUT); return digitalRead(pin); }`);
+  if (u.usesGpioPwm) gpioHelpers.push(`void gpioPwm(int pin, int percent) { pinMode(pin, OUTPUT); analogWrite(pin, map(constrain(percent, 0, 100), 0, 100, 0, 255)); }`);
+  if (gpioHelpers.length) {
+    chunks.push(`${gpioHelpers.join("\n")}\n`);
   }
 
-  void begin() {
-#ifndef CT_NO_MOTORS
-    pinMode(LEFT_IN1, OUTPUT); pinMode(LEFT_IN2, OUTPUT); pinMode(LEFT_EN, OUTPUT);
-    pinMode(RIGHT_IN1, OUTPUT); pinMode(RIGHT_IN2, OUTPUT); pinMode(RIGHT_EN, OUTPUT);
-#endif
-    pinMode(TRIG_PIN, OUTPUT); pinMode(ECHO_PIN, INPUT);
-    pinMode(LINE_LEFT_PIN, INPUT); pinMode(LINE_RIGHT_PIN, INPUT);
-    pinMode(LED_PIN, OUTPUT); pinMode(BUZZER_PIN, OUTPUT);
-    digitalWrite(TRIG_PIN, LOW);
-    led("OFF");
-#ifndef CT_NO_MOTORS
-    stop();
-#endif
-  }
-
-  int pLeftIn1 = LEFT_IN1;
-  int pLeftIn2 = LEFT_IN2;
-  int pLeftEn = LEFT_EN;
-  int pRightIn1 = RIGHT_IN1;
-  int pRightIn2 = RIGHT_IN2;
-  int pRightEn = RIGHT_EN;
-
-  void setMotorPins(int l1, int l2, int le, int r1, int r2, int re) {
-    pLeftIn1 = l1; pLeftIn2 = l2; pLeftEn = le;
-    pRightIn1 = r1; pRightIn2 = r2; pRightEn = re;
-    pinMode(pLeftIn1, OUTPUT); pinMode(pLeftIn2, OUTPUT);
-    pinMode(pRightIn1, OUTPUT); pinMode(pRightIn2, OUTPUT);
-    if (pLeftEn >= 0) pinMode(pLeftEn, OUTPUT);
-    if (pRightEn >= 0) pinMode(pRightEn, OUTPUT);
-#if defined(ESP32)
-    if (pLeftEn >= 0) ctLedcAttach(pLeftEn, MOTOR_PWM_FREQUENCY, MOTOR_PWM_RESOLUTION);
-    if (pRightEn >= 0) ctLedcAttach(pRightEn, MOTOR_PWM_FREQUENCY, MOTOR_PWM_RESOLUTION);
-#endif
-    stop();
-  }
-
-  void motorLeft(int speed) { driveMotor(pLeftIn1, pLeftIn2, pLeftEn, speed, INVERT_LEFT_MOTOR, LEFT_SCALE); }
-  void motorRight(int speed) { driveMotor(pRightIn1, pRightIn2, pRightEn, speed, INVERT_RIGHT_MOTOR, RIGHT_SCALE); }
-  void stop() { motorLeft(0); motorRight(0); }
-
-  int directionSpeed(int s) { return constrain(s, 0, 100); }
-  void forwardContinuous(int s) { s = directionSpeed(s); motorLeft(s); motorRight(s); }
-  void backwardContinuous(int s) { s = directionSpeed(s); motorLeft(-s); motorRight(-s); }
-  void turnLeftContinuous(int s) { s = directionSpeed(s); motorLeft(-s); motorRight(s); }
-  void turnRightContinuous(int s) { s = directionSpeed(s); motorLeft(s); motorRight(-s); }
-
-  void forward(int s, float sec) { forwardContinuous(s); delay((unsigned long)(max(0.0f, sec) * 1000)); stop(); }
-  void backward(int s, float sec) { backwardContinuous(s); delay((unsigned long)(max(0.0f, sec) * 1000)); stop(); }
-  void turnLeft(int s, float sec) { turnLeftContinuous(s); delay((unsigned long)(max(0.0f, sec) * 1000)); stop(); }
-  void turnRight(int s, float sec) { turnRightContinuous(s); delay((unsigned long)(max(0.0f, sec) * 1000)); stop(); }
-
-  void turnLeftAngle(int s, int deg) { turnLeftContinuous(s); delay((unsigned long)(max(0, deg) * TURN_MS_PER_DEGREE)); stop(); }
-  void turnRightAngle(int s, int deg) { turnRightContinuous(s); delay((unsigned long)(max(0, deg) * TURN_MS_PER_DEGREE)); stop(); }
-
-  int distance() {
-    digitalWrite(TRIG_PIN, LOW); delayMicroseconds(2);
-    digitalWrite(TRIG_PIN, HIGH); delayMicroseconds(10);
-    digitalWrite(TRIG_PIN, LOW);
-    const unsigned long us = pulseIn(ECHO_PIN, HIGH, 30000UL);
-    if (us == 0) return 400;
-    return (int)(us / 58UL);
-  }
-  int lineLeft() { return digitalRead(LINE_LEFT_PIN); }
-  int lineRight() { return digitalRead(LINE_RIGHT_PIN); }
-
-  // LED_ACTIVE_LOW = 1: LED sáng khi chân ở mức THẤP (LED PC13 trên Blue Pill / Black Pill).
-  void led(const char* state) {
-    const bool on = strcmp(state, "ON") == 0;
-    digitalWrite(LED_PIN, (on != (LED_ACTIVE_LOW != 0)) ? HIGH : LOW);
-  }
-  void buzzer(int freq) { if (freq > 0) tone(BUZZER_PIN, freq, 200); else noTone(BUZZER_PIN); }
-  void servo(int angle) { SERVO_WRITE(constrain(angle, 0, 180)); }
-} robot;
-
-void gpioWrite(int pin, int state) { pinMode(pin, OUTPUT); digitalWrite(pin, state); }
-int gpioRead(int pin) { pinMode(pin, INPUT); return digitalRead(pin); }
-void gpioPwm(int pin, int percent) { pinMode(pin, OUTPUT); analogWrite(pin, map(constrain(percent, 0, 100), 0, 100, 0, 255)); }
-`;
+  return chunks.join("\n");
+}
 
 export function buildArduinoSketch(config, generated, functions = "") {
-  const usesProgramHelpers = PROGRAM_HELPER_USED.test(`${generated}\n${functions}`);
   const profile = getHardwareProfile(config.profileId);
   const isEsp32 = profile.platform === "esp32";
   const isStm32 = profile.platform === "stm32";
   const parts = extensionProvider?.sketchParts?.({ config, profile, generated, functions }) || null;
   const provides = parts?.provides || new Set();
+  const usage = analyzeSketchUsage(profile, generated, functions, parts);
+
   const btDisabled = Boolean(parts?.disables?.has("bluetooth-uart"));
-  const btBegin = btDisabled ? ""
+  const btBegin = !usage.usesBluetooth || btDisabled ? ""
     : isEsp32 ? "  BT_SERIAL.begin(115200, SERIAL_8N1, BT_RX_PIN, BT_TX_PIN);\n"
     : isStm32 ? "  BT_SERIAL.begin(115200);\n"
     : "";
-  // Extension cung cấp servo (vd. PCA9685) thì không dùng thư viện Servo của core.
-  const usesServo = !provides.has("servo") && /robot\.servo\s*\(/.test(`${generated}\n${functions}`);
 
-  const includes = ["#include <Arduino.h>", "#include <string.h>", ...(parts?.includes || [])];
-  if (usesServo) includes.push(isEsp32 ? "#include <ESP32Servo.h>" : "#include <Servo.h>");
+  const includes = ["#include <Arduino.h>"];
+  if (usage.usesStringHeader) includes.push("#include <string.h>");
+  for (const inc of parts?.includes || []) {
+    if (!includes.includes(inc)) includes.push(inc);
+  }
+  if (usage.usesServoLib) {
+    const servoInc = isEsp32 ? "#include <ESP32Servo.h>" : "#include <Servo.h>";
+    if (!includes.includes(servoInc)) includes.push(servoInc);
+  }
+  if (usage.usesI2cHum && !includes.includes("#include <Wire.h>")) {
+    includes.push("#include <Wire.h>");
+  }
 
-  const servoSetup = provides.has("servo")
-    ? `#define SERVO_WRITE(a) CT_OVERRIDE_SERVO(a)\n`
-    : usesServo
-    ? isEsp32
-      ? `Servo robotServo;\n#define SERVO_WRITE(a) robotServo.write(a)\n`
-      : `Servo robotServo;\n#define SERVO_WRITE(a) robotServo.write(a)\n`
-    : `#define SERVO_WRITE(a) ((void)(a)) // servo block not used\n`;
+  const servoSetup = usage.usesServo
+    ? provides.has("servo")
+      ? `#define SERVO_WRITE(a) CT_OVERRIDE_SERVO(a)\n\n`
+      : `Servo robotServo;\n#define SERVO_WRITE(a) robotServo.write(a)\n\n`
+    : "";
 
-  const servoAttach = usesServo
+  const servoAttach = usage.usesServoLib
     ? isEsp32
       ? `  robotServo.attach(SERVO_PIN, 500, 2400);\n`
       : `  robotServo.attach(SERVO_PIN);\n`
     : "";
 
-  // Mạch không có khối di chuyển: không chiếm chân/kênh PWM cho động cơ trừ khi chương trình gọi lệnh di chuyển (file cũ).
-  const usesMotors = profileHasMotors(profile)
-    || /robot\.(motorLeft|motorRight|forward|backward|turnLeft|turnRight|stop|calibrate)\w*\s*\(/.test(`${generated}\n${functions}`);
-  const noMotorsDefine = usesMotors ? "" : "#define CT_NO_MOTORS // chương trình không điều khiển động cơ\n";
+  const runtime = buildRobotRuntime(profile, usage, parts);
+  const robotBegin = usage.usesBegin ? "  robot.begin();\n" : "";
 
-  const runtime = isEsp32 ? ESP32_ROBOT_RUNTIME : isStm32 ? STM32_ROBOT_RUNTIME : AVR_ROBOT_RUNTIME;
   const functionSection = functions
     ? `\n// ===== Biến, danh sách và hàm tự tạo =====\n${functions}\n`
     : "";
@@ -874,11 +1010,7 @@ export function buildArduinoSketch(config, generated, functions = "") {
     .map(line => (line ? `  ${line}` : line))
     .join("\n");
 
-  const usesI2cHum = /\bct(Humidity|Temperature)\s*\(/.test(`${generated}\n${functions}`);
-  if (usesI2cHum && !includes.includes("#include <Wire.h>")) {
-    includes.push("#include <Wire.h>");
-  }
-  const humHelpers = usesI2cHum ? `
+  const humHelpers = usage.usesI2cHum ? `
 // ===== Cảm biến độ ẩm / nhiệt độ I2C (AHT10/20/21 hoặc SHT3x) =====
 static uint8_t ctHumAddr = 0;
 static uint8_t ctHumType = 0;  // 1 = AHT, 2 = SHT3x
@@ -933,10 +1065,11 @@ static bool ctHumRead() {
 float ctHumidity() { return ctHumRead() ? ctHumValue : -1.0f; }
 float ctTemperature() { return ctHumRead() ? ctTempValue : -100.0f; }
 ` : "";
-  const usesPinSensors = /\b(ctDistancePins|ctDigitalLineRead)\s*\(/.test(`${generated}\n${functions}`);
-  const pinSensorHelpers = usesPinSensors ? `
-// ===== Cảm biến chọn chân GPIO trực tiếp =====
-int ctDistancePins(int trigPin, int echoPin) {
+
+  const pinSensorLines = [];
+  if (usage.usesDistancePins) {
+    pinSensorLines.push(
+`int ctDistancePins(int trigPin, int echoPin) {
   pinMode(trigPin, OUTPUT);
   pinMode(echoPin, INPUT);
   digitalWrite(trigPin, LOW); delayMicroseconds(2);
@@ -945,13 +1078,21 @@ int ctDistancePins(int trigPin, int echoPin) {
   const unsigned long us = pulseIn(echoPin, HIGH, 30000UL);
   if (us == 0) return 400;
   return (int)(us / 58UL);
-}
-int ctDigitalLineRead(int pin) {
+}`
+    );
+  }
+  if (usage.usesDigitalLineRead) {
+    pinSensorLines.push(
+`int ctDigitalLineRead(int pin) {
   pinMode(pin, INPUT);
   return digitalRead(pin);
-}
-` : "";
-  const humSetup = usesI2cHum ? "  ctHumBegin();\n" : "";
+}`
+    );
+  }
+  const pinSensorHelpers = pinSensorLines.length
+    ? `\n// ===== Cảm biến chọn chân GPIO trực tiếp =====\n${pinSensorLines.join("\n")}\n`
+    : "";
+  const humSetup = usage.usesI2cHum ? "  ctHumBegin();\n" : "";
 
-  return `${includes.join("\n")}\n${PS4_USED_RE.test(generated) ? PS4_INCLUDE + "\n" : ""}\n${buildArduinoHardwareHeader(config, parts)}${noMotorsDefine}${servoSetup}\n${parts?.prelude?.length ? parts.prelude.join("\n") + "\n" : ""}${pinSensorHelpers}${humHelpers}${usesProgramHelpers ? PROGRAM_CPP_HELPERS + "\n" : ""}${PS4_USED_RE.test(generated) ? PS4_CPP_HELPERS + "\n" : ""}${runtime}${functionSection}\nvoid setup() {\n  Serial.begin(115200);\n${btBegin}  robot.begin();\n${humSetup}${PS4_USED_RE.test(generated) ? PS4_SETUP_CALL : ""}${servoAttach}${parts?.setup?.length ? parts.setup.join("") : ""}\n  // ===== Chương trình từ Blockly =====\n${body}\n}\n\nvoid loop() {\n  // Chương trình Blockly chạy trong setup(). Dùng khối LẶP MÃI để chạy liên tục.\n}\n`;
+  return `${includes.join("\n")}\n${usage.usesPs4 ? PS4_INCLUDE + "\n" : ""}\n${buildArduinoHardwareHeader(config, parts, usage)}${servoSetup}${parts?.prelude?.length ? parts.prelude.join("\n") + "\n\n" : ""}${pinSensorHelpers}${humHelpers}${usage.usesProgramHelpers ? PROGRAM_CPP_HELPERS + "\n" : ""}${usage.usesPs4 ? PS4_CPP_HELPERS + "\n" : ""}${runtime}${functionSection}\nvoid setup() {\n  Serial.begin(115200);\n${btBegin}${robotBegin}${humSetup}${usage.usesPs4 ? PS4_SETUP_CALL : ""}${servoAttach}${parts?.setup?.length ? parts.setup.join("") : ""}\n  // ===== Chương trình từ Blockly =====\n${body}\n}\n\nvoid loop() {\n  // Chương trình Blockly chạy trong setup(). Dùng khối LẶP MÃI để chạy liên tục.\n}\n`;
 }

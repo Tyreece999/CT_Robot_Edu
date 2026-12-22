@@ -1260,7 +1260,7 @@ export default function App() {
   const [pendingRobotType, setPendingRobotType] = useState(DEFAULT_HARDWARE_CONFIG.robotType);
 
   const selectedProfile =
-    Object.values(HARDWARE_PROFILES).find(p => p.id === hardwareConfig.profileId) || HARDWARE_PROFILES.ARDUINO_NANO_L298N;
+    Object.values(HARDWARE_PROFILES).find(p => p.id === hardwareConfig.profileId) || HARDWARE_PROFILES.ARDUINO_NANO_FREE;
 
   // Xem/xuất bản dịch Python cho mọi board; việc nạp board vẫn đi qua C++ (bootloader gốc).
   const pythonSupported = isPythonSupported(selectedProfile);
@@ -1311,7 +1311,7 @@ export default function App() {
 
   const selectedSetupProfile =
     Object.values(HARDWARE_PROFILES).find(p => p.id === pendingProfileId)
-    || HARDWARE_PROFILES.ARDUINO_NANO_L298N;
+    || HARDWARE_PROFILES.ARDUINO_NANO_FREE;
 
   const [simulatorHeight, setSimulatorHeight] =
     useState(300);
