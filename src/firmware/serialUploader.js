@@ -69,11 +69,11 @@ async function ask(link, command, timeoutMs = 1500) {
 /** Hỏi mạch đang cắm: { boardId, capacity, running, hasProgram } hoặc ném lỗi. */
 export async function probe(link) {
   let line = null;
-  for (let attempt = 0; attempt < 4 && !line?.startsWith("CTROBOT"); attempt++) {
-    // Lệnh rỗng trước để bỏ phần dở dang nếu mạch đang chờ dữ liệu; rồi hỏi thông tin.
+  // Chờ board (đặc biệt Arduino Nano/UNO auto-reset qua DTR) khởi động xong bootloader.
+  for (let attempt = 0; attempt < 8 && !line?.startsWith("CTROBOT"); attempt++) {
     await link.write(text("\n"));
-    await new Promise(r => setTimeout(r, 30));
-    line = await ask(link, "?", 800);
+    await new Promise(r => setTimeout(r, attempt === 0 ? 1200 : 100));
+    line = await ask(link, "?", 700);
     while (line && !line.startsWith("CTROBOT")) line = await link.queue.readLine(200);
   }
   if (!line?.startsWith("CTROBOT")) {
@@ -135,11 +135,11 @@ export async function clearProgram(link) { return (await ask(link, "C", 25000)) 
 
 export const webSerialSupported = () => typeof navigator !== "undefined" && "serial" in navigator;
 
-export async function openWebSerial({ baudRate = 115200 } = {}) {
+export async function openWebSerial({ baudRate = 115200, port: existingPort = null } = {}) {
   if (!webSerialSupported()) {
     throw new Error("Trình duyệt này không hỗ trợ Web Serial. Hãy dùng Chrome hoặc Edge bản mới trên máy tính (https).");
   }
-  const port = await navigator.serial.requestPort();
+  const port = existingPort || await navigator.serial.requestPort();
   await port.open({ baudRate });
   const queue = new ByteQueue();
   const writer = port.writable.getWriter();
@@ -155,6 +155,7 @@ export async function openWebSerial({ baudRate = 115200 } = {}) {
     } catch (_) { /* cổng bị rút */ }
   })();
   return {
+    port,
     queue,
     write: data => writer.write(data),
     async close() {

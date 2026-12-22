@@ -1475,18 +1475,8 @@ export default function App() {
   /* ---------- Nạp trực tiếp bằng ROM Bootloader của chip ---------- */
 
   const handleCompileAndUpload = async () => {
-    if (codeLanguage === "python") {
-      setStatus("ℹ Chế độ Python/MicroPython không thuộc luồng nạp bootloader gốc. Hãy chuyển sang C++ để nạp trực tiếp.");
-      return;
-    }
-    const validationErrors = validateHardwareConfig(hardwareConfig);
-    if (validationErrors.length) {
-      setLogLines(validationErrors.map(message => `❌ ${message}`));
-      setStatus(`❌ ${validationErrors[0]}`);
-      return;
-    }
-    if (!code || code.startsWith("// Kéo các block")) {
-      setStatus("⚠ Hãy tạo chương trình bằng Blockly trước khi nạp.");
+    if (!workspace) {
+      setStatus("⚠ Workspace chưa sẵn sàng");
       return;
     }
 
@@ -1496,14 +1486,83 @@ export default function App() {
     const addProgress = value => {
       if (Number.isFinite(value)) setStatus(`⬆ Đang nạp ${selectedProfile.name}: ${Math.round(value * 100)}%`);
     };
-    setStatus(`🔌 Đang kết nối với ${selectedProfile.name}...`);
-    addLog(`▶ Board: ${selectedProfile.name}`);
-    addLog(`▶ FQBN: ${selectedProfile.fqbn}`);
-    addLog("▶ Chế độ: nạp qua bootloader gốc, không yêu cầu firmware CT ROBOT EDU cài trước");
 
     try {
-      // Request/reuse the serial permission before awaiting the remote build so the
-      // browser's user-activation requirement for requestPort() is respected.
+      // Ưu tiên nạp nhanh (Bytecode VM) nếu board hỗ trợ
+      if (BOARD_IDS[selectedProfile?.id]) {
+        const compiled = compileWorkspace(workspace, { profileId: selectedProfile.id });
+        if (compiled.ok) {
+          addLog(`▶ Board: ${selectedProfile.name}`);
+          addLog(`⚡ Chế độ nạp nhanh (Bytecode VM): ${compiled.stats.bytes}/${compiled.stats.limit} byte (${compiled.stats.variables} biến)`);
+          for (const w of compiled.warnings || []) addLog(`⚠ ${w}`);
+
+          setStatus(`🔌 Chọn cổng USB/COM cho ${selectedProfile.name}...`);
+          let link = await openWebSerial({ baudRate: 115200 });
+          const serialPort = link.port;
+          setPort("Đã kết nối");
+
+          let needInstallVm = false;
+          try {
+            await uploadPackage(link, compiled.package, { onLog: addLog, onProgress: addProgress });
+          } catch (err) {
+            if (String(err?.message || "").includes("Mạch không trả lời")) {
+              needInstallVm = true;
+            } else {
+              throw err;
+            }
+          } finally {
+            await link.close();
+          }
+
+          if (needInstallVm && selectedProfile.platform !== "esp32") {
+            const vmFile = selectedProfile.platform === "avr"
+              ? `${selectedProfile.id}.hex`
+              : `${selectedProfile.id}.bin`;
+            const vmUrl = `/firmware/${vmFile}`;
+            addLog(`ℹ Chưa thấy firmware VM trên board. Đang tự tải & cài 1 lần từ ${vmUrl}...`);
+            setStatus(`📥 Đang tự cài firmware VM cho ${selectedProfile.name}...`);
+            const res = await fetch(vmUrl, { cache: "no-store" });
+            if (!res.ok) {
+              throw new Error(`Không tìm thấy ${vmUrl} trên web (HTTP ${res.status}). Hãy chờ GitHub Actions publish xong rồi thử lại.`);
+            }
+            let vmBuild;
+            if (selectedProfile.platform === "avr") {
+              vmBuild = { format: "hex", artifact: await res.text() };
+            } else {
+              const buf = new Uint8Array(await res.arrayBuffer());
+              let bin = "";
+              for (let i = 0; i < buf.length; i += 1) bin += String.fromCharCode(buf[i]);
+              vmBuild = { format: "bin", artifact: btoa(bin), address: 0x08000000 };
+            }
+            await uploadCompiledProgram(serialPort, vmBuild, selectedProfile, {
+              onLog: addLog,
+              onProgress: addProgress,
+            });
+            addLog("✅ Đã cài xong firmware VM! Đang nạp chương trình...");
+            await new Promise(r => setTimeout(r, 1500));
+
+            link = await openWebSerial({ baudRate: 115200, port: serialPort });
+            try {
+              await uploadPackage(link, compiled.package, { onLog: addLog, onProgress: addProgress });
+            } finally {
+              await link.close();
+            }
+          } else if (needInstallVm && selectedProfile.platform === "esp32") {
+            throw new Error(`Board ESP32 chưa có firmware VM. Đang dùng tạm chế độ biên dịch? Hoặc nạp /firmware/${selectedProfile.id}.bin 1 lần.`);
+          }
+
+          addLog("✅ Nạp chương trình hoàn tất.");
+          setStatus(`✅ Đã nạp vào ${selectedProfile.name}! Robot đang chạy ngay.`);
+          return;
+        }
+        addLog(`ℹ Có khối chưa hỗ trợ nạp nhanh (${compiled.errors.map(e => e.message).join("; ")}), chuyển sang biên dịch C++...`);
+      }
+
+      // Dự phòng: biên dịch C++ và nạp qua bootloader gốc
+      addLog(`▶ Board: ${selectedProfile.name}`);
+      addLog(`▶ FQBN: ${selectedProfile.fqbn}`);
+      addLog("▶ Chế độ: biên dịch C++ và nạp qua bootloader gốc");
+
       const serialPort = await getOrRequestSerialPort();
       setPort("Đã cấp quyền USB");
       addLog("✅ Đã chọn cổng USB/COM trong trình duyệt.");
@@ -1521,55 +1580,7 @@ export default function App() {
       setStatus(`✅ Đã nạp vào ${selectedProfile.name}. Mạch đã được yêu cầu chạy chương trình mới.`);
     } catch (error) {
       const msg = error?.name === "NotFoundError"
-        ? "Bạn chưa chọn cổng USB/COM. Hãy bấm Nạp và chọn đúng thiết bị trong hộp thoại trình duyệt."
-        : (error?.message || String(error));
-      addLog(`❌ ${msg}`);
-      setStatus(`❌ ${msg}`);
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  const handleFastUpload = async () => {
-    if (!workspace) {
-      setStatus("⚠ Workspace chưa sẵn sàng");
-      return;
-    }
-    if (!BOARD_IDS[selectedProfile?.id]) {
-      setStatus(`⚠ ${selectedProfile?.name || "Board này"} chưa hỗ trợ chế độ Nạp nhanh (VM).`);
-      return;
-    }
-
-    setUploading(true);
-    setLogLines([]);
-    const addLog = line => setLogLines(prev => [...prev, line]);
-    const addProgress = value => {
-      if (Number.isFinite(value)) setStatus(`⚡ Đang nạp nhanh ${selectedProfile.name}: ${Math.round(value * 100)}%`);
-    };
-
-    try {
-      setStatus(`⚡ Đang dịch khối Blockly sang bytecode...`);
-      addLog(`▶ Board: ${selectedProfile.name} (Chế độ Firmware Bytecode VM)`);
-      const compiled = compileWorkspace(workspace, { profileId: selectedProfile.id });
-      for (const w of compiled.warnings || []) addLog(`⚠ ${w}`);
-      if (!compiled.ok) {
-        const msg = compiled.errors.map(e => e.message).join(" | ");
-        throw new Error(msg || "Không thể dịch khối sang bytecode.");
-      }
-      addLog(`✅ Bytecode: ${compiled.stats.bytes}/${compiled.stats.limit} byte (${compiled.stats.variables} biến).`);
-
-      setStatus(`🔌 Chọn cổng USB/COM cho ${selectedProfile.name}...`);
-      const link = await openWebSerial({ baudRate: 115200 });
-      try {
-        setPort("Đã kết nối (VM)");
-        await uploadPackage(link, compiled.package, { onLog: addLog, onProgress: addProgress });
-        setStatus(`✅ Nạp nhanh xong vào ${selectedProfile.name}! Robot đang chạy ngay.`);
-      } finally {
-        await link.close();
-      }
-    } catch (error) {
-      const msg = error?.name === "NotFoundError"
-        ? "Bạn chưa chọn cổng USB/COM. Hãy bấm Nạp nhanh và chọn đúng thiết bị."
+        ? "Bạn chưa chọn cổng USB/COM. Hãy bấm Nạp chương trình và chọn đúng thiết bị."
         : (error?.message || String(error));
       addLog(`❌ ${msg}`);
       setStatus(`❌ ${msg}`);
@@ -2460,24 +2471,13 @@ export default function App() {
             {compiling ? "⏳ Đang biên dịch..." : "🧩 Chỉ biên dịch"}
           </button>
 
-          {BOARD_IDS[selectedProfile?.id] ? (
-            <button
-              className="secondary"
-              onClick={handleFastUpload}
-              disabled={uploading || compiling}
-              title="Nạp bytecode thẳng qua USB Serial (< 1 giây, không cần biên dịch C++). Yêu cầu đã nạp firmware CT ROBOT EDU VM 1 lần lên board."
-            >
-              {uploading ? "⚡ Đang nạp nhanh..." : "⚡ Nạp nhanh (VM)"}
-            </button>
-          ) : null}
-
           <button
             className="primary"
             onClick={handleCompileAndUpload}
             disabled={uploading || compiling || codeLanguage === "python"}
-            title={codeLanguage === "python" ? "Chuyển sang C++ để nạp qua bootloader gốc" : "Tự biên dịch và nạp qua bootloader gốc của board"}
+            title={codeLanguage === "python" ? "Chuyển sang C++ để nạp vào board" : "Tự ưu tiên nạp nhanh (VM) không cần biên dịch; nếu có khối chưa hỗ trợ VM sẽ tự biên dịch C++ và nạp"}
           >
-            {uploading ? "⏳ Đang biên dịch & nạp..." : "⬆ Nạp chương trình"}
+            {uploading ? "⏳ Đang nạp..." : "⬆ Nạp chương trình"}
           </button>
 
         </div>
