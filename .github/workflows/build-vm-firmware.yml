@@ -144,3 +144,38 @@ jobs:
           path: public/firmware/${{ matrix.board }}.*
           if-no-files-found: error
           retention-days: 30
+
+  publish:
+    name: Publish to public/firmware
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Download all firmware artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: vm-firmware-*
+          path: public/firmware
+          merge-multiple: true
+
+      - name: Commit updated firmware to public/firmware
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -lh public/firmware/
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add public/firmware
+          if git diff --cached --quiet; then
+            echo "No firmware changes to commit."
+            exit 0
+          fi
+          git commit -m "chore: update VM firmware binaries [skip ci]"
+          git push origin main
