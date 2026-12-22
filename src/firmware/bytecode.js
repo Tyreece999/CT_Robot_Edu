@@ -29,6 +29,12 @@ export const BOARD_IDS = {
   "ct-expansion-esp32": 5,
   "arduino-nano-free": 6,
   "arduino-uno-free": 7,
+  "ct-robot-edu-board": 8,
+  "esp32-devkit": 9,
+  "esp32-s3-devkit": 10,
+  "arduino-uno": 11,
+  "arduino-nano": 12,
+  "arduino-nano-old-bootloader": 13,
 };
 
 /** Dung lượng mã tối đa theo mạch (Blue Pill 4 KB, ESP32 16 KB, AVR Nano/UNO 512 byte EEPROM). */
@@ -40,6 +46,12 @@ export const MAX_CODE_BYTES = {
   5: 16384,
   6: 512 - HEADER_SIZE,
   7: 512 - HEADER_SIZE,
+  8: 16384,
+  9: 16384,
+  10: 16384,
+  11: 512 - HEADER_SIZE,
+  12: 512 - HEADER_SIZE,
+  13: 512 - HEADER_SIZE,
 };
 
 /** Giới hạn số biến (kể cả biến ẩn) khớp với CT_VM_VARS của từng firmware. */
@@ -51,6 +63,12 @@ export const BOARD_MAX_VARS = {
   5: 64,
   6: 16,
   7: 16,
+  8: 64,
+  9: 64,
+  10: 64,
+  11: 16,
+  12: 16,
+  13: 16,
 };
 
 export const OP = {

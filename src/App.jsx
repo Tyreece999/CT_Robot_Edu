@@ -1514,10 +1514,12 @@ export default function App() {
             await link.close();
           }
 
-          if (needInstallVm && selectedProfile.platform !== "esp32") {
+          if (needInstallVm) {
             const vmFile = selectedProfile.platform === "avr"
               ? `${selectedProfile.id}.hex`
-              : `${selectedProfile.id}.bin`;
+              : selectedProfile.platform === "esp32"
+                ? `${selectedProfile.id}-esp32-flash.json`
+                : `${selectedProfile.id}.bin`;
             const vmUrl = `/firmware/${vmFile}`;
             addLog(`ℹ Chưa thấy firmware VM trên board. Đang tự tải & cài 1 lần từ ${vmUrl}...`);
             setStatus(`📥 Đang tự cài firmware VM cho ${selectedProfile.name}...`);
@@ -1528,6 +1530,8 @@ export default function App() {
             let vmBuild;
             if (selectedProfile.platform === "avr") {
               vmBuild = { format: "hex", artifact: await res.text() };
+            } else if (selectedProfile.platform === "esp32") {
+              vmBuild = await res.json();
             } else {
               const buf = new Uint8Array(await res.arrayBuffer());
               let bin = "";
@@ -1547,8 +1551,6 @@ export default function App() {
             } finally {
               await link.close();
             }
-          } else if (needInstallVm && selectedProfile.platform === "esp32") {
-            throw new Error(`Board ESP32 chưa có firmware VM. Đang dùng tạm chế độ biên dịch? Hoặc nạp /firmware/${selectedProfile.id}.bin 1 lần.`);
           }
 
           addLog("✅ Nạp chương trình hoàn tất.");

@@ -14,8 +14,14 @@ const BOARD_NAMES = {
   3: "Nucleo-F401RE",
   4: "ESP32 (tự chọn GPIO)",
   5: "CT Expansion Board",
-  6: "Arduino Nano Classic",
-  7: "Arduino UNO R3",
+  6: "Arduino Nano Classic (tự chọn GPIO)",
+  7: "Arduino UNO R3 (tự chọn GPIO)",
+  8: "CT Robot EDU Board (ESP32)",
+  9: "ESP32 DevKit V1",
+  10: "ESP32-S3 Dev Module",
+  11: "Arduino UNO R3",
+  12: "Arduino Nano Classic",
+  13: "Arduino Nano Classic (bootloader cũ)",
 };
 export const boardNameOf = id => BOARD_NAMES[id] || `mạch #${id}`;
 

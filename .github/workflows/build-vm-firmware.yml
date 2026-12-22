@@ -15,8 +15,14 @@ on:
           - nucleo-f401re
           - esp32-free
           - ct-expansion-esp32
+          - ct-robot-edu-board
+          - esp32-devkit
+          - esp32-s3-devkit
           - arduino-nano-free
           - arduino-uno-free
+          - arduino-uno
+          - arduino-nano
+          - arduino-nano-old-bootloader
   push:
     branches:
       - main
@@ -48,7 +54,13 @@ jobs:
             {"board":"esp32-free","family":"esp32"},
             {"board":"ct-expansion-esp32","family":"esp32"},
             {"board":"arduino-nano-free","family":"avr"},
-            {"board":"arduino-uno-free","family":"avr"}
+            {"board":"arduino-uno-free","family":"avr"},
+            {"board":"ct-robot-edu-board","family":"esp32"},
+            {"board":"esp32-devkit","family":"esp32"},
+            {"board":"esp32-s3-devkit","family":"esp32"},
+            {"board":"arduino-uno","family":"avr"},
+            {"board":"arduino-nano","family":"avr"},
+            {"board":"arduino-nano-old-bootloader","family":"avr"}
           ]'
           if [ "$SELECTED" = "all" ]; then
             echo "matrix=$(echo "$ALL_JSON" | jq -c '.')" >> "$GITHUB_OUTPUT"
@@ -141,7 +153,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: vm-firmware-${{ matrix.board }}
-          path: public/firmware/${{ matrix.board }}.*
+          path: public/firmware/${{ matrix.board }}*
           if-no-files-found: error
           retention-days: 30
 
