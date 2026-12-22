@@ -304,9 +304,17 @@ const blocks = [
 
 /* ---------- Mã C++ (không phụ thuộc thư viện ngoài) ---------- */
 
-const motorTableCpp = MOTORS
-  .map(m => `  { ${m.in1}, ${m.in2}, ${m.pwm ?? -1} },   // M${m.id}: mô-đun ${m.module} kênh ${m.channel}${m.pwm == null ? " (PWMB = 3V3, không PWM)" : ""}`)
-  .join("\n");
+function buildMotorTableCpp(pins = {}) {
+  const entries = [
+    { ...MOTORS[0], in1: pins.leftIn1 ?? MOTORS[0].in1, in2: pins.leftIn2 ?? MOTORS[0].in2, pwm: pins.leftEn ?? MOTORS[0].pwm },
+    { ...MOTORS[1], in1: pins.rightIn1 ?? MOTORS[1].in1, in2: pins.rightIn2 ?? MOTORS[1].in2, pwm: pins.rightEn ?? MOTORS[1].pwm },
+    { ...MOTORS[2], in1: pins.m3In1 ?? MOTORS[2].in1, in2: pins.m3In2 ?? MOTORS[2].in2, pwm: pins.m3Pwm ?? MOTORS[2].pwm },
+    { ...MOTORS[3], in1: pins.m4In1 ?? MOTORS[3].in1, in2: pins.m4In2 ?? MOTORS[3].in2, pwm: pins.m4Pwm ?? MOTORS[3].pwm },
+  ];
+  return entries
+    .map(m => `  { ${m.in1}, ${m.in2}, ${m.pwm ?? -1} },   // M${m.id}: mô-đun ${m.module} kênh ${m.channel}${m.pwm == null ? " (PWMB = 3V3, không PWM)" : ""}`)
+    .join("\n");
+}
 
 const I2C_PRELUDE = `// ===== CT Expansion: I2C (SDA ${I2C.sda}, SCL ${I2C.scl}) =====
 #define CTEXP_SDA ${I2C.sda}
@@ -325,10 +333,10 @@ static bool ctExpI2cPing(uint8_t addr) {
 }
 `;
 
-const MOTOR_PRELUDE = `// ===== CT Expansion: 6 động cơ qua 3×TB6612 =====
+const buildMotorPrelude = ctx => `// ===== CT Expansion: ${MOTORS.length} động cơ qua 2×TB6612 =====
 struct CtExpMotor { int8_t in1; int8_t in2; int8_t pwm; };
 static const CtExpMotor CTEXP_MOTORS[${MOTORS.length}] = {
-${motorTableCpp}
+${buildMotorTableCpp(ctx?.config?.pins)}
 };
 void ctExpMotorBegin() {
   for (int i = 0; i < ${MOTORS.length}; i++) {
@@ -343,9 +351,9 @@ void ctExpMotorBegin() {
     }
   }
 }
-// id: 1..6, speed: -100..100 (%)
+// id: 1..${MOTORS.length}, speed: -100..100 (%)
 void ctExpMotorRun(int id, int speed) {
-  if (id < 1 || id > 6) return;
+  if (id < 1 || id > ${MOTORS.length}) return;
   const CtExpMotor &m = CTEXP_MOTORS[id - 1];
   speed = constrain(speed, -100, 100);
   digitalWrite(m.in1, speed > 0 ? HIGH : LOW);
@@ -355,7 +363,7 @@ void ctExpMotorRun(int id, int speed) {
     ctLedcWrite(m.pwm, (uint32_t)abs(speed) * maxDuty / 100UL);
   }
 }
-void ctExpMotorStopAll() { for (int i = 1; i <= 6; i++) ctExpMotorRun(i, 0); }
+void ctExpMotorStopAll() { for (int i = 1; i <= ${MOTORS.length}; i++) ctExpMotorRun(i, 0); }
 `;
 
 const SERVO_PRELUDE = `// ===== CT Expansion: servo qua PCA9685 =====
@@ -522,6 +530,8 @@ export default defineExtension({
       pins: {
         leftIn1: MOTORS[0].in1, leftIn2: MOTORS[0].in2, leftEn: MOTORS[0].pwm,
         rightIn1: MOTORS[1].in1, rightIn2: MOTORS[1].in2, rightEn: MOTORS[1].pwm,
+        m3In1: MOTORS[2].in1, m3In2: MOTORS[2].in2, m3Pwm: MOTORS[2].pwm,
+        m4In1: MOTORS[3].in1, m4In2: MOTORS[3].in2, m4Pwm: MOTORS[3].pwm,
       },
       // -1 = không có chân trực tiếp (TRIG qua PCF8574; không có LED/buzzer/servo trên GPIO).
       sensors: {
@@ -585,7 +595,7 @@ export default defineExtension({
       {
         id: "motor",
         usedWhen: /ctExpMotor/,
-        prelude: MOTOR_PRELUDE,
+        prelude: buildMotorPrelude,
         setup: "  ctExpMotorBegin();\n",
       },
       {

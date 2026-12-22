@@ -1964,12 +1964,25 @@ export default function App() {
               <div className="gpio-group">
                 <h2>Động cơ (L298N / TB6612)</h2>
                 <div className="gpio-grid">
-                  {[
+                  {(selectedProfile.id === "ct-expansion-esp32" ? [
+                    ["leftIn1", "M1 (Bánh trái) IN1"],
+                    ["leftIn2", "M1 (Bánh trái) IN2"],
+                    ["leftEn", "M1 (Bánh trái) PWM"],
+                    ["rightIn1", "M2 (Bánh phải) IN1"],
+                    ["rightIn2", "M2 (Bánh phải) IN2"],
+                    ["rightEn", "M2 (Bánh phải) PWM"],
+                    ["m3In1", "M3 (Mô-đun 2 · A) IN1"],
+                    ["m3In2", "M3 (Mô-đun 2 · A) IN2"],
+                    ["m3Pwm", "M3 (Mô-đun 2 · A) PWM"],
+                    ["m4In1", "M4 (Mô-đun 2 · B) IN1"],
+                    ["m4In2", "M4 (Mô-đun 2 · B) IN2"],
+                    ["m4Pwm", "M4 (Mô-đun 2 · B) PWM"],
+                  ] : [
                     ["leftIn1", "Bánh trái IN1"],
                     ["leftIn2", "Bánh trái IN2"],
                     ["rightIn1", "Bánh phải IN3"],
                     ["rightIn2", "Bánh phải IN4"],
-                  ].map(([key, label]) => (
+                  ]).map(([key, label]) => (
                     <label key={key} className="gpio-field">
                       <span>{label}</span>
                       <input
