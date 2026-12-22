@@ -1,7 +1,7 @@
 /* Biên dịch firmware thông dịch cho một mạch (hoặc tất cả) bằng arduino-cli.
-   Dùng: node firmware/build.mjs <blue-pill|black-pill|nucleo-f401re|all>
-   Kết quả: public/firmware/<mạch>.bin (web phát cho người dùng tải để nạp lần đầu).
-   Yêu cầu: arduino-cli + core STMicroelectronics:stm32 (arduino-cli core install STMicroelectronics:stm32). */
+   Dùng: node firmware/build.mjs <blue-pill|black-pill|nucleo-f401re|esp32-free|ct-expansion-esp32|arduino-nano-free|arduino-uno-free|all>
+   Kết quả: public/firmware/<mạch>.bin (STM32/ESP32) hoặc <mạch>.hex (AVR).
+   Yêu cầu: arduino-cli + core tương ứng (stm32 / esp32 / avr). */
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -29,14 +29,20 @@ for (const key of keys) {
   const run = spawnSync(cli, ["compile", "--fqbn", board.fqbn, "--output-dir", out, sketch], { stdio: "inherit", env: arduinoCliEnv() });
   if (run.error?.code === "ENOENT") { console.error("Không tìm thấy arduino-cli (để file vào tools/arduino-cli/, hoặc đặt ARDUINO_CLI_PATH, hoặc thêm vào PATH)."); process.exit(1); }
   if (run.status !== 0) process.exit(run.status || 1);
-  const bin = path.join(out, `${name}.ino.bin`);
-  const size = fs.statSync(bin).size;
-  if (size > board.flashLimit) {
+
+  const ext = board.platform === "avr" ? "hex" : "bin";
+  const srcFile = path.join(out, `${name}.ino.${ext}`);
+  if (!fs.existsSync(srcFile)) {
+    console.error(`Không tìm thấy file đầu ra: ${srcFile}`);
+    process.exit(1);
+  }
+  const size = fs.statSync(srcFile).size;
+  if (board.flashLimit && size > board.flashLimit) {
     console.error(`Firmware ${size} byte vượt ${board.flashLimit} byte, đè lên vùng lưu chương trình. Giảm dung lượng trước khi dùng.`);
     process.exit(1);
   }
   const dest = path.join(root, "public", "firmware");
   fs.mkdirSync(dest, { recursive: true });
-  fs.copyFileSync(bin, path.join(dest, `${key}.bin`));
-  console.log(`OK ${key}.bin (${size} byte, giới hạn ${board.flashLimit}) -> public/firmware/`);
+  fs.copyFileSync(srcFile, path.join(dest, `${key}.${ext}`));
+  console.log(`OK ${key}.${ext} (${size} byte${board.flashLimit ? `, giới hạn ${board.flashLimit}` : ""}) -> public/firmware/`);
 }

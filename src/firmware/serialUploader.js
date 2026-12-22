@@ -1,4 +1,3 @@
-/** @deprecated Legacy CTROBOT interpreter protocol. The public upload flow uses factory ROM bootloaders. */
 /* =====================================================
    NẠP CHƯƠNG TRÌNH QUA CỔNG NỐI TIẾP (Web Serial)
    Nói chuyện với firmware thông dịch (firmware/common/ct_device.h).
@@ -9,7 +8,15 @@
 import { BOARD_IDS } from "./bytecode.js";
 
 export const BLOCK_SIZE = 64;
-const BOARD_NAMES = { 1: "Blue Pill", 2: "Black Pill", 3: "Nucleo-F401RE" };
+const BOARD_NAMES = {
+  1: "Blue Pill",
+  2: "Black Pill",
+  3: "Nucleo-F401RE",
+  4: "ESP32 (tự chọn GPIO)",
+  5: "CT Expansion Board",
+  6: "Arduino Nano Classic",
+  7: "Arduino UNO R3",
+};
 export const boardNameOf = id => BOARD_NAMES[id] || `mạch #${id}`;
 
 export class ByteQueue {
@@ -105,18 +112,18 @@ export async function uploadPackage(link, pkg, { onLog = () => {}, onProgress = 
     if (ack !== 0x4b) throw new Error("Mất kết nối khi đang gửi chương trình. Hãy nạp lại.");
     onProgress(sent / pkg.length);
   }
-  onLog("Đang ghi vào bộ nhớ flash của mạch (có thể mất vài giây)...");
+  onLog("Đang ghi vào bộ nhớ của mạch...");
   const result = await link.queue.readLine(25000);
   if (result !== "OK") {
     const reason = {
-      "E flash": "Ghi flash thất bại.",
+      "E flash": "Ghi bộ nhớ thất bại.",
       "E badpkg": "Mạch từ chối gói chương trình (sai mã mạch hoặc sai CRC).",
-      "E verify": "Đọc lại flash không khớp.",
+      "E verify": "Đọc lại bộ nhớ không khớp.",
       "E timeout": "Mạch hủy vì nhận dữ liệu quá chậm.",
     }[result] || `Mạch báo lỗi: ${result ?? "không trả lời"}.`;
     throw new Error(reason);
   }
-  onLog("Nạp xong. Robot đang chạy chương trình, rút cáp vẫn chạy độc lập khi có nguồn.");
+  onLog("Nạp nhanh xong! Robot đang chạy chương trình ngay.");
   return info;
 }
 

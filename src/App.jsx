@@ -20,6 +20,8 @@ import "./App.css";
 import RobotSimulator from "./RobotSimulator";
 import { getOrRequestSerialPort } from "./firmware/serialTransport.js";
 import { uploadCompiledProgram } from "./firmware/uploadManager.js";
+import { compileWorkspace, BOARD_IDS } from "./firmware/bytecode.js";
+import { openWebSerial, uploadPackage } from "./firmware/serialUploader.js";
 import { compileSketch } from "./compiler.js";
 import CompileLog from "./CompileLog";
 import AssistantPanel from "./assistant/AssistantPanel.jsx";
@@ -1528,6 +1530,54 @@ export default function App() {
     }
   };
 
+  const handleFastUpload = async () => {
+    if (!workspace) {
+      setStatus("⚠ Workspace chưa sẵn sàng");
+      return;
+    }
+    if (!BOARD_IDS[selectedProfile?.id]) {
+      setStatus(`⚠ ${selectedProfile?.name || "Board này"} chưa hỗ trợ chế độ Nạp nhanh (VM).`);
+      return;
+    }
+
+    setUploading(true);
+    setLogLines([]);
+    const addLog = line => setLogLines(prev => [...prev, line]);
+    const addProgress = value => {
+      if (Number.isFinite(value)) setStatus(`⚡ Đang nạp nhanh ${selectedProfile.name}: ${Math.round(value * 100)}%`);
+    };
+
+    try {
+      setStatus(`⚡ Đang dịch khối Blockly sang bytecode...`);
+      addLog(`▶ Board: ${selectedProfile.name} (Chế độ Firmware Bytecode VM)`);
+      const compiled = compileWorkspace(workspace, { profileId: selectedProfile.id });
+      for (const w of compiled.warnings || []) addLog(`⚠ ${w}`);
+      if (!compiled.ok) {
+        const msg = compiled.errors.map(e => e.message).join(" | ");
+        throw new Error(msg || "Không thể dịch khối sang bytecode.");
+      }
+      addLog(`✅ Bytecode: ${compiled.stats.bytes}/${compiled.stats.limit} byte (${compiled.stats.variables} biến).`);
+
+      setStatus(`🔌 Chọn cổng USB/COM cho ${selectedProfile.name}...`);
+      const link = await openWebSerial({ baudRate: 115200 });
+      try {
+        setPort("Đã kết nối (VM)");
+        await uploadPackage(link, compiled.package, { onLog: addLog, onProgress: addProgress });
+        setStatus(`✅ Nạp nhanh xong vào ${selectedProfile.name}! Robot đang chạy ngay.`);
+      } finally {
+        await link.close();
+      }
+    } catch (error) {
+      const msg = error?.name === "NotFoundError"
+        ? "Bạn chưa chọn cổng USB/COM. Hãy bấm Nạp nhanh và chọn đúng thiết bị."
+        : (error?.message || String(error));
+      addLog(`❌ ${msg}`);
+      setStatus(`❌ ${msg}`);
+    } finally {
+      setUploading(false);
+    }
+  };
+
   /* =====================================================
      RUN
   ===================================================== */
@@ -2409,6 +2459,17 @@ export default function App() {
           >
             {compiling ? "⏳ Đang biên dịch..." : "🧩 Chỉ biên dịch"}
           </button>
+
+          {BOARD_IDS[selectedProfile?.id] ? (
+            <button
+              className="secondary"
+              onClick={handleFastUpload}
+              disabled={uploading || compiling}
+              title="Nạp bytecode thẳng qua USB Serial (< 1 giây, không cần biên dịch C++). Yêu cầu đã nạp firmware CT ROBOT EDU VM 1 lần lên board."
+            >
+              {uploading ? "⚡ Đang nạp nhanh..." : "⚡ Nạp nhanh (VM)"}
+            </button>
+          ) : null}
 
           <button
             className="primary"

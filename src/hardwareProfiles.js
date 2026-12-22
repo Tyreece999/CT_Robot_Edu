@@ -434,9 +434,11 @@ function analyzeSketchUsage(profile, generated, functions, parts) {
   const usesTurnLeftContinuous = /\brobot\.turnLeftContinuous\s*\(/.test(userCode) || usesTurnLeft || usesTurnLeftAngle;
   const usesTurnRightContinuous = /\brobot\.turnRightContinuous\s*\(/.test(userCode) || usesTurnRight || usesTurnRightAngle;
   const usesDirectionSpeed = isStm32 && (usesForwardContinuous || usesBackwardContinuous || usesTurnLeftContinuous || usesTurnRightContinuous);
-  const usesStop = /\brobot\.stop\s*\(/.test(userCode) || usesSetMotorPins || usesForward || usesBackward || usesTurnLeft || usesTurnRight || usesTurnAngle;
-  const usesMotorLeft = /\brobot\.motorLeft\s*\(/.test(userCode) || usesStop || usesForwardContinuous || usesBackwardContinuous || usesTurnLeftContinuous || usesTurnRightContinuous;
-  const usesMotorRight = /\brobot\.motorRight\s*\(/.test(userCode) || usesStop || usesForwardContinuous || usesBackwardContinuous || usesTurnLeftContinuous || usesTurnRightContinuous;
+  const usesMotorLeftBase = /\brobot\.motorLeft\s*\(/.test(userCode) || usesForwardContinuous || usesBackwardContinuous || usesTurnLeftContinuous || usesTurnRightContinuous;
+  const usesMotorRightBase = /\brobot\.motorRight\s*\(/.test(userCode) || usesForwardContinuous || usesBackwardContinuous || usesTurnLeftContinuous || usesTurnRightContinuous;
+  const usesStop = /\brobot\.stop\s*\(/.test(userCode) || usesSetMotorPins || usesForward || usesBackward || usesTurnLeft || usesTurnRight || usesTurnAngle || usesMotorLeftBase || usesMotorRightBase;
+  const usesMotorLeft = usesMotorLeftBase || usesStop;
+  const usesMotorRight = usesMotorRightBase || usesStop;
   const usesDriveMotor = usesMotorLeft || usesMotorRight;
   const usesMotorRuntimePins = usesDriveMotor || usesSetMotorPins;
 
@@ -752,7 +754,7 @@ function buildRobotRuntime(profile, usage, parts = null) {
         beginLines.push(`    pinMode(LEFT_IN1, OUTPUT); pinMode(LEFT_IN2, OUTPUT);`);
         beginLines.push(`    pinMode(RIGHT_IN1, OUTPUT); pinMode(RIGHT_IN2, OUTPUT);`);
         if (!isEsp32) {
-          beginLines.push(`    pinMode(LEFT_EN, OUTPUT); pinMode(RIGHT_EN, OUTPUT);`);
+          beginLines.push(`    if (LEFT_EN >= 0) pinMode(LEFT_EN, OUTPUT); if (RIGHT_EN >= 0) pinMode(RIGHT_EN, OUTPUT);`);
         }
       }
       if (u.usesDistance && !provides.has("distance")) {
@@ -773,8 +775,8 @@ function buildRobotRuntime(profile, usage, parts = null) {
       if (isEsp32) {
         const pwmChecks = [];
         if (u.usesMotorRuntimePins) {
-          beginLines.push(`    const bool leftPwmReady = ctLedcAttach(LEFT_EN, MOTOR_PWM_FREQUENCY, MOTOR_PWM_RESOLUTION);`);
-          beginLines.push(`    const bool rightPwmReady = ctLedcAttach(RIGHT_EN, MOTOR_PWM_FREQUENCY, MOTOR_PWM_RESOLUTION);`);
+          beginLines.push(`    const bool leftPwmReady = LEFT_EN < 0 || ctLedcAttach(LEFT_EN, MOTOR_PWM_FREQUENCY, MOTOR_PWM_RESOLUTION);`);
+          beginLines.push(`    const bool rightPwmReady = RIGHT_EN < 0 || ctLedcAttach(RIGHT_EN, MOTOR_PWM_FREQUENCY, MOTOR_PWM_RESOLUTION);`);
           pwmChecks.push("!leftPwmReady", "!rightPwmReady");
         }
         if (u.usesBuzzer && !disables.has("buzzer")) {
@@ -785,7 +787,7 @@ function buildRobotRuntime(profile, usage, parts = null) {
           beginLines.push(`    if (${pwmChecks.join(" || ")}) {\n      Serial.println("ERROR: Khong the khoi tao LEDC. Kiem tra GPIO va cau hinh PWM.");\n    }`);
         }
       }
-      if (u.usesMotorRuntimePins) {
+      if (u.usesMotorRuntimePins && u.usesStop) {
         beginLines.push(`    stop();`);
       }
       if (beginLines.length) {

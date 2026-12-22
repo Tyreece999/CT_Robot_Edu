@@ -9,8 +9,12 @@
 #include <string.h>
 #include <math.h>
 
+#ifndef CT_VM_STACK
 #define CT_VM_STACK 32
+#endif
+#ifndef CT_VM_VARS
 #define CT_VM_VARS 64
+#endif
 #define CT_HEADER_SIZE 16
 #define CT_FORMAT_VERSION 1
 
@@ -28,6 +32,7 @@ enum CtOp : uint8_t {
 enum CtSys : uint8_t {
   SYS_LED = 0, SYS_BUZZER = 1, SYS_SERVO = 2, SYS_DISTANCE = 3, SYS_LINE_LEFT = 4, SYS_LINE_RIGHT = 5, SYS_BUTTON = 6,
   SYS_BT_HAS_KEY = 7, SYS_BT_READ = 8, SYS_BT_SEND = 9, SYS_DWRITE = 10, SYS_DREAD = 11, SYS_AREAD = 12, SYS_PWM = 13,
+  SYS_MOTOR = 14, SYS_SET_MOTOR_PINS = 15, SYS_DIST_PINS = 16, SYS_LINE_PIN = 17, SYS_STOP = 18,
 };
 
 enum CtError : uint8_t {
@@ -52,6 +57,11 @@ struct CtHal {
   void (*pwm)(int pin, int percent);
   uint32_t (*millis)();
   long (*random)(long lo, long hi);
+  void (*motor)(int leftPct, int rightPct);
+  void (*setMotorPins)(int l1, int l2, int le, int r1, int r2, int re);
+  int (*distPins)(int trig, int echo);
+  int (*linePin)(int pin);
+  void (*stop)();
 };
 
 static inline uint32_t ct_crc32(const uint8_t* data, uint32_t len) {
@@ -259,6 +269,30 @@ class CtVm {
         if (!pop(b) || !pop(a)) return false;
         int p = (int)b; if (p < 0) p = 0; if (p > 100) p = 100;
         if (hal->pwm) hal->pwm((int)a, p);
+        return true;
+      }
+      case SYS_MOTOR: {
+        if (!pop(b) || !pop(a)) return false;
+        if (hal->motor) hal->motor((int)a, (int)b);
+        return true;
+      }
+      case SYS_SET_MOTOR_PINS: {
+        float l1, l2, le, r1, r2, re;
+        if (!pop(re) || !pop(r2) || !pop(r1) || !pop(le) || !pop(l2) || !pop(l1)) return false;
+        if (hal->setMotorPins) hal->setMotorPins((int)l1, (int)l2, (int)le, (int)r1, (int)r2, (int)re);
+        return true;
+      }
+      case SYS_DIST_PINS: {
+        if (!pop(b) || !pop(a)) return false;
+        return push(hal->distPins ? (float)hal->distPins((int)a, (int)b) : 400.0f);
+      }
+      case SYS_LINE_PIN: {
+        if (!pop(a)) return false;
+        return push(hal->linePin ? (float)hal->linePin((int)a) : 0.0f);
+      }
+      case SYS_STOP: {
+        if (hal->stop) hal->stop();
+        else if (hal->motor) hal->motor(0, 0);
         return true;
       }
     }

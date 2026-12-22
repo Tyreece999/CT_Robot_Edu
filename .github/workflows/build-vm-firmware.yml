@@ -1,0 +1,146 @@
+name: CT ROBOT EDU - Build VM Firmware
+
+on:
+  workflow_dispatch:
+    inputs:
+      board:
+        description: Board cần biên dịch firmware VM (chọn "all" để build đủ 7 board)
+        required: true
+        type: choice
+        default: all
+        options:
+          - all
+          - blue-pill
+          - black-pill
+          - nucleo-f401re
+          - esp32-free
+          - ct-expansion-esp32
+          - arduino-nano-free
+          - arduino-uno-free
+  push:
+    branches:
+      - main
+    paths:
+      - "firmware/**"
+      - ".github/workflows/build-vm-firmware.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  select-boards:
+    name: Select boards
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - name: Compute board matrix
+        id: set-matrix
+        shell: bash
+        env:
+          SELECTED: ${{ inputs.board || 'all' }}
+        run: |
+          set -euo pipefail
+          ALL_JSON='[
+            {"board":"blue-pill","family":"stm32"},
+            {"board":"black-pill","family":"stm32"},
+            {"board":"nucleo-f401re","family":"stm32"},
+            {"board":"esp32-free","family":"esp32"},
+            {"board":"ct-expansion-esp32","family":"esp32"},
+            {"board":"arduino-nano-free","family":"avr"},
+            {"board":"arduino-uno-free","family":"avr"}
+          ]'
+          if [ "$SELECTED" = "all" ]; then
+            echo "matrix=$(echo "$ALL_JSON" | jq -c '.')" >> "$GITHUB_OUTPUT"
+          else
+            echo "matrix=$(echo "$ALL_JSON" | jq -c --arg b "$SELECTED" '[.[] | select(.board == $b)]')" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build VM (${{ matrix.board }})
+    needs: select-boards
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.select-boards.outputs.matrix) }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Arduino CLI
+        uses: arduino/setup-arduino-cli@v2
+        with:
+          version: "1.x"
+
+      - name: Restore Arduino core cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.arduino15
+            ~/Arduino/libraries
+          key: arduino-vm-${{ runner.os }}-${{ matrix.family }}-cores-v1
+
+      - name: Configure Arduino CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.arduino15" "$HOME/Arduino/libraries" "$HOME/.arduino15/staging"
+          cat > "$HOME/.arduino15/arduino-cli.yaml" <<EOF_CONFIG
+          board_manager:
+            additional_urls:
+              - https://espressif.github.io/arduino-esp32/package_esp32_index.json
+              - https://github.com/stm32duino/BoardManagerFiles/raw/main/package_stmicroelectronics_index.json
+          directories:
+            data: $HOME/.arduino15
+            downloads: $HOME/.arduino15/staging
+            user: $HOME/Arduino
+          logging:
+            level: warn
+          EOF_CONFIG
+          arduino-cli version
+          arduino-cli core update-index
+
+      - name: Install board core (${{ matrix.family }})
+        shell: bash
+        env:
+          BOARD_FAMILY: ${{ matrix.family }}
+        run: |
+          set -euo pipefail
+          case "$BOARD_FAMILY" in
+            avr)
+              arduino-cli core install arduino:avr
+              ;;
+            esp32)
+              arduino-cli core install esp32:esp32
+              ;;
+            stm32)
+              arduino-cli core install STMicroelectronics:stm32
+              ;;
+          esac
+
+      - name: Build VM firmware for ${{ matrix.board }}
+        shell: bash
+        env:
+          BOARD: ${{ matrix.board }}
+        run: |
+          set -euo pipefail
+          node firmware/build.mjs "$BOARD"
+          ls -lh public/firmware/
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vm-firmware-${{ matrix.board }}
+          path: public/firmware/${{ matrix.board }}.*
+          if-no-files-found: error
+          retention-days: 30
