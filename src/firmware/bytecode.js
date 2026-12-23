@@ -322,6 +322,55 @@ export function compileWorkspace(workspace, { profileId } = {}) {
         value(block, "PIN", 2);
         asm.op(OP.SYS, SYS.DREAD);
         return;
+      case "ct_digital_read":
+        asm.number(pin(block));
+        asm.op(OP.SYS, SYS.DREAD);
+        return;
+      case "ct_analog_read":
+        asm.number(pin(block));
+        asm.op(OP.SYS, SYS.AREAD);
+        return;
+      case "ct_line_analog":
+        asm.op(OP.SYS, block.getFieldValue("SIDE") === "RIGHT" ? SYS.LINE_RIGHT : SYS.LINE_LEFT);
+        return;
+      case "ct_line_analog_pin":
+        value(block, "PIN", 34);
+        asm.op(OP.SYS, SYS.AREAD);
+        return;
+      case "ct_map_range": {
+        const sVal = hiddenSlot();
+        const sInMin = hiddenSlot();
+        const sInMax = hiddenSlot();
+        const sOutMin = hiddenSlot();
+        value(block, "VALUE", 0); asm.op(OP.STORE, sVal);
+        value(block, "IN_MIN", 0); asm.op(OP.STORE, sInMin);
+        value(block, "IN_MAX", 1023); asm.op(OP.STORE, sInMax);
+        value(block, "OUT_MIN", 0); asm.op(OP.STORE, sOutMin);
+        // (val - inMin) * (outMax - outMin) / (inMax - inMin) + outMin
+        asm.op(OP.LOAD, sVal); asm.op(OP.LOAD, sInMin); asm.op(OP.SUB);
+        value(block, "OUT_MAX", 255); asm.op(OP.LOAD, sOutMin); asm.op(OP.SUB);
+        asm.op(OP.MUL);
+        asm.op(OP.LOAD, sInMax); asm.op(OP.LOAD, sInMin); asm.op(OP.SUB);
+        asm.op(OP.DIV);
+        asm.op(OP.LOAD, sOutMin); asm.op(OP.ADD);
+        return;
+      }
+      case "ct_bt_has_key":
+        asm.number((block.getFieldValue("KEY") || "S").charCodeAt(0));
+        asm.op(OP.SYS, SYS.BT_HAS_KEY);
+        return;
+      case "ct_bt_read":
+      case "ct_bt_available":
+        asm.op(OP.SYS, SYS.BT_READ);
+        if (t === "ct_bt_available") { asm.number(0); asm.op(OP.GT); }
+        return;
+      case "ctexp_distance":
+        asm.op(OP.SYS, SYS.DISTANCE);
+        return;
+      case "ctexp_line_analog":
+        asm.number(block.getFieldValue("SIDE") === "RIGHT" ? 35 : 34);
+        asm.op(OP.SYS, SYS.AREAD);
+        return;
       default: break;
     }
     const board = BOARD_BLOCK.exec(t);
@@ -374,7 +423,8 @@ export function compileWorkspace(workspace, { profileId } = {}) {
     switch (t) {
       case "ct_when_started": body(block, "DO"); return;
       case "ct_forever": loop(null, null, block); return;
-      case "controls_if": {
+      case "controls_if":
+      case "controls_ifelse": {
         const end = asm.newLabel();
         const extra = block.getInput("ELSE") ? 1 : 0;
         let i = 0;
@@ -512,6 +562,48 @@ export function compileWorkspace(workspace, { profileId } = {}) {
         value(block, "VALUE", 50);
         asm.op(OP.SYS, SYS.PWM);
         return;
+      case "ct_digital_write":
+        asm.number(pin(block));
+        asm.number(block.getFieldValue("STATE") === "HIGH" ? 1 : 0);
+        asm.op(OP.SYS, SYS.DWRITE);
+        return;
+      case "ct_analog_write":
+        asm.number(pin(block));
+        value(block, "VALUE", 128);
+        asm.number(100); asm.op(OP.MUL);
+        asm.number(255); asm.op(OP.DIV);
+        asm.op(OP.SYS, SYS.PWM);
+        return;
+      case "ct_pin_mode":
+        warnings.push("Khối pinMode được máy ảo tự xử lý khi đọc/ghi chân.");
+        return;
+      case "ct_servo":
+      case "ctexp_servo":
+        value(block, "ANGLE", 90);
+        asm.op(OP.SYS, SYS.SERVO);
+        return;
+      case "ct_calibrate":
+        warnings.push("Khối hiệu chỉnh tốc độ/góc quay chỉ áp dụng khi biên dịch C++.");
+        return;
+      case "ct_bt_send": {
+        const text = new TextEncoder().encode(String(block.getFieldValue("TEXT") ?? ""));
+        if (text.length > MAX_BT_TEXT) fail(`Chuỗi Bluetooth dài quá ${MAX_BT_TEXT} byte.`, block);
+        asm.op(OP.SYS, SYS.BT_SEND, text.length, ...text);
+        return;
+      }
+      case "ctexp_motor_stop":
+        asm.op(OP.SYS, SYS.STOP);
+        return;
+      case "ctexp_motor_run": {
+        const id = Number(block.getFieldValue("MOTOR") || 1);
+        if (id === 1) {
+          value(block, "SPEED", 80); asm.number(0); asm.op(OP.SYS, SYS.MOTOR); return;
+        }
+        if (id === 2) {
+          asm.number(0); value(block, "SPEED", 80); asm.op(OP.SYS, SYS.MOTOR); return;
+        }
+        fail(`Động cơ M${id} trên CT Expansion chưa hỗ trợ nạp nhanh (hãy bấm "⬆ Nạp chương trình").`, block);
+      }
       case "ct_key_up": case "ct_key_down": case "ct_key_left": case "ct_key_right":
         warnings.push("Khối sự kiện phím chỉ có trong mô phỏng, bị bỏ qua khi nạp vào mạch.");
         return;
