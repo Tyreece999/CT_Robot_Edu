@@ -171,7 +171,7 @@ class Assembler {
  * @param opts.profileId   ID của board trong BOARD_IDS
  * @returns { ok, errors:[{blockId,message}], warnings:[string], package?:Uint8Array, code?:Uint8Array, stats }
  */
-export function compileWorkspace(workspace, { profileId } = {}) {
+export function compileWorkspace(workspace, { profileId, turnMsPerDegree = 6 } = {}) {
   const boardId = BOARD_IDS[profileId];
   const errors = [];
   const warnings = [];
@@ -230,6 +230,17 @@ export function compileWorkspace(workspace, { profileId } = {}) {
     driveBoth(leftFactor, rightFactor, block, defaultSpeed);
     value(block, "SECONDS", defaultSeconds);
     asm.number(1000);
+    asm.op(OP.MUL);
+    asm.op(OP.DELAY);
+    asm.op(OP.SYS, SYS.STOP);
+  }
+
+  function driveAngle(leftFactor, rightFactor, block, defaultSpeed = 60, defaultDegrees = 90) {
+    driveBoth(leftFactor, rightFactor, block, defaultSpeed);
+    value(block, "DEGREES", defaultDegrees);
+    asm.number(0);
+    asm.op(OP.MAX);
+    asm.number(turnMsPerDegree);
     asm.op(OP.MUL);
     asm.op(OP.DELAY);
     asm.op(OP.SYS, SYS.STOP);
@@ -521,6 +532,12 @@ export function compileWorkspace(workspace, { profileId } = {}) {
       case "ct_turn_right":
       case "ctexp_turn_right":
         driveTimed(1, -1, block, 60, 0.5); return;
+      case "ct_turn_left_angle":
+      case "ctexp_turn_left_angle":
+        driveAngle(-1, 1, block, 60, 90); return;
+      case "ct_turn_right_angle":
+      case "ctexp_turn_right_angle":
+        driveAngle(1, -1, block, 60, 90); return;
       case "ct_stop":
       case "ctexp_stop":
         asm.op(OP.SYS, SYS.STOP); return;
