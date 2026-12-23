@@ -1474,6 +1474,104 @@ export default function App() {
 
   /* ---------- Nạp trực tiếp bằng ROM Bootloader của chip ---------- */
 
+  const handleFastUpload = async () => {
+    if (!workspace) {
+      setStatus("⚠ Workspace chưa sẵn sàng");
+      return;
+    }
+    if (!BOARD_IDS[selectedProfile?.id]) {
+      setStatus(`⚠ ${selectedProfile?.name || "Board này"} chưa hỗ trợ chế độ Nạp nhanh (VM).`);
+      return;
+    }
+
+    setUploading(true);
+    setLogLines([]);
+    const addLog = line => setLogLines(prev => [...prev, line]);
+    const addProgress = value => {
+      if (Number.isFinite(value)) setStatus(`⚡ Đang nạp nhanh ${selectedProfile.name}: ${Math.round(value * 100)}%`);
+    };
+
+    try {
+      const compiled = compileWorkspace(workspace, { profileId: selectedProfile.id });
+      for (const w of compiled.warnings || []) addLog(`⚠ ${w}`);
+      if (!compiled.ok) {
+        const msg = compiled.errors.map(e => e.message).join("; ");
+        throw new Error(`Không thể nạp nhanh (${msg}). Hãy bấm "⬆ Nạp chương trình" để biên dịch C++ thông thường.`);
+      }
+
+      addLog(`▶ Board: ${selectedProfile.name}`);
+      addLog(`⚡ Chế độ nạp nhanh (Bytecode VM): ${compiled.stats.bytes}/${compiled.stats.limit} byte (${compiled.stats.variables} biến)`);
+
+      setStatus(`🔌 Chọn cổng USB/COM cho ${selectedProfile.name}...`);
+      let link = await openWebSerial({ baudRate: 115200 });
+      const serialPort = link.port;
+      setPort("Đã kết nối");
+
+      let needInstallVm = false;
+      try {
+        await uploadPackage(link, compiled.package, { onLog: addLog, onProgress: addProgress });
+      } catch (err) {
+        if (String(err?.message || "").includes("Mạch không trả lời")) {
+          needInstallVm = true;
+        } else {
+          throw err;
+        }
+      } finally {
+        await link.close();
+      }
+
+      if (needInstallVm) {
+        const vmFile = selectedProfile.platform === "avr"
+          ? `${selectedProfile.id}.hex`
+          : selectedProfile.platform === "esp32"
+            ? `${selectedProfile.id}-esp32-flash.json`
+            : `${selectedProfile.id}.bin`;
+        const vmUrl = `/firmware/${vmFile}`;
+        addLog(`ℹ Chưa thấy firmware VM trên board. Đang tự tải & cài 1 lần từ ${vmUrl}...`);
+        setStatus(`📥 Đang tự cài firmware VM cho ${selectedProfile.name}...`);
+        const res = await fetch(vmUrl, { cache: "no-store" });
+        if (!res.ok) {
+          throw new Error(`Không tìm thấy ${vmUrl} trên web (HTTP ${res.status}).`);
+        }
+        let vmBuild;
+        if (selectedProfile.platform === "avr") {
+          vmBuild = { format: "hex", artifact: await res.text() };
+        } else if (selectedProfile.platform === "esp32") {
+          vmBuild = await res.json();
+        } else {
+          const buf = new Uint8Array(await res.arrayBuffer());
+          let bin = "";
+          for (let i = 0; i < buf.length; i += 1) bin += String.fromCharCode(buf[i]);
+          vmBuild = { format: "bin", artifact: btoa(bin), address: 0x08000000 };
+        }
+        await uploadCompiledProgram(serialPort, vmBuild, selectedProfile, {
+          onLog: addLog,
+          onProgress: addProgress,
+        });
+        addLog("✅ Đã cài xong firmware VM! Đang nạp chương trình...");
+        await new Promise(r => setTimeout(r, 1500));
+
+        link = await openWebSerial({ baudRate: 115200, port: serialPort });
+        try {
+          await uploadPackage(link, compiled.package, { onLog: addLog, onProgress: addProgress });
+        } finally {
+          await link.close();
+        }
+      }
+
+      addLog("✅ Nạp nhanh hoàn tất.");
+      setStatus(`✅ Đã nạp nhanh vào ${selectedProfile.name}! Robot đang chạy ngay.`);
+    } catch (error) {
+      const msg = error?.name === "NotFoundError"
+        ? "Bạn chưa chọn cổng USB/COM. Hãy bấm Nạp nhanh và chọn đúng thiết bị."
+        : (error?.message || String(error));
+      addLog(`❌ ${msg}`);
+      setStatus(`❌ ${msg}`);
+    } finally {
+      setUploading(false);
+    }
+  };
+
   const handleCompileAndUpload = async () => {
     if (!workspace) {
       setStatus("⚠ Workspace chưa sẵn sàng");
@@ -1487,96 +1585,14 @@ export default function App() {
       if (Number.isFinite(value)) setStatus(`⬆ Đang nạp ${selectedProfile.name}: ${Math.round(value * 100)}%`);
     };
 
-    let reusedSerialPort = null;
     try {
-      // Ưu tiên nạp nhanh (Bytecode VM) nếu board hỗ trợ; nếu lỗi sẽ tự rơi về nạp thông thường
-      if (BOARD_IDS[selectedProfile?.id]) {
-        const compiled = compileWorkspace(workspace, { profileId: selectedProfile.id });
-        if (compiled.ok) {
-          addLog(`▶ Board: ${selectedProfile.name}`);
-          addLog(`⚡ Chế độ nạp nhanh (Bytecode VM): ${compiled.stats.bytes}/${compiled.stats.limit} byte (${compiled.stats.variables} biến)`);
-          for (const w of compiled.warnings || []) addLog(`⚠ ${w}`);
-
-          try {
-            setStatus(`🔌 Chọn cổng USB/COM cho ${selectedProfile.name}...`);
-            let link = await openWebSerial({ baudRate: 115200 });
-            const serialPort = link.port;
-            reusedSerialPort = serialPort;
-            setPort("Đã kết nối");
-
-            let needInstallVm = false;
-            try {
-              await uploadPackage(link, compiled.package, { onLog: addLog, onProgress: addProgress });
-            } catch (err) {
-              if (String(err?.message || "").includes("Mạch không trả lời")) {
-                needInstallVm = true;
-              } else {
-                throw err;
-              }
-            } finally {
-              await link.close();
-            }
-
-            if (needInstallVm) {
-              const vmFile = selectedProfile.platform === "avr"
-                ? `${selectedProfile.id}.hex`
-                : selectedProfile.platform === "esp32"
-                  ? `${selectedProfile.id}-esp32-flash.json`
-                  : `${selectedProfile.id}.bin`;
-              const vmUrl = `/firmware/${vmFile}`;
-              addLog(`ℹ Chưa thấy firmware VM trên board. Đang tự tải & cài 1 lần từ ${vmUrl}...`);
-              setStatus(`📥 Đang tự cài firmware VM cho ${selectedProfile.name}...`);
-              const res = await fetch(vmUrl, { cache: "no-store" });
-              if (!res.ok) {
-                throw new Error(`Không tìm thấy ${vmUrl} trên web (HTTP ${res.status}).`);
-              }
-              let vmBuild;
-              if (selectedProfile.platform === "avr") {
-                vmBuild = { format: "hex", artifact: await res.text() };
-              } else if (selectedProfile.platform === "esp32") {
-                vmBuild = await res.json();
-              } else {
-                const buf = new Uint8Array(await res.arrayBuffer());
-                let bin = "";
-                for (let i = 0; i < buf.length; i += 1) bin += String.fromCharCode(buf[i]);
-                vmBuild = { format: "bin", artifact: btoa(bin), address: 0x08000000 };
-              }
-              await uploadCompiledProgram(serialPort, vmBuild, selectedProfile, {
-                onLog: addLog,
-                onProgress: addProgress,
-              });
-              addLog("✅ Đã cài xong firmware VM! Đang nạp chương trình...");
-              await new Promise(r => setTimeout(r, 1500));
-
-              link = await openWebSerial({ baudRate: 115200, port: serialPort });
-              try {
-                await uploadPackage(link, compiled.package, { onLog: addLog, onProgress: addProgress });
-              } finally {
-                await link.close();
-              }
-            }
-
-            addLog("✅ Nạp chương trình hoàn tất.");
-            setStatus(`✅ Đã nạp vào ${selectedProfile.name}! Robot đang chạy ngay.`);
-            return;
-          } catch (vmError) {
-            if (vmError?.name === "NotFoundError") throw vmError;
-            addLog(`⚠ Nạp nhanh (VM) gặp lỗi: ${vmError?.message || String(vmError)}`);
-            addLog("ℹ Đang tự động chuyển sang biên dịch C++ và nạp thông thường...");
-          }
-        } else {
-          addLog(`ℹ Có khối chưa hỗ trợ nạp nhanh (${compiled.errors.map(e => e.message).join("; ")}), chuyển sang biên dịch C++...`);
-        }
-      }
-
-      // Nạp thông thường: biên dịch C++ và nạp qua bootloader gốc
       addLog(`▶ Board: ${selectedProfile.name}`);
       addLog(`▶ FQBN: ${selectedProfile.fqbn}`);
       addLog("▶ Chế độ: biên dịch C++ và nạp qua bootloader gốc");
 
-      const serialPort = reusedSerialPort || await getOrRequestSerialPort();
+      const serialPort = await getOrRequestSerialPort();
       setPort("Đã cấp quyền USB");
-      if (!reusedSerialPort) addLog("✅ Đã chọn cổng USB/COM trong trình duyệt.");
+      addLog("✅ Đã chọn cổng USB/COM trong trình duyệt.");
 
       setStatus(`🧩 Đang biên dịch cho ${selectedProfile.name}...`);
       const build = await compileSketch(code, addLog, selectedProfile.fqbn);
@@ -2482,11 +2498,22 @@ export default function App() {
             {compiling ? "⏳ Đang biên dịch..." : "🧩 Chỉ biên dịch"}
           </button>
 
+          {BOARD_IDS[selectedProfile?.id] ? (
+            <button
+              className="secondary"
+              onClick={handleFastUpload}
+              disabled={uploading || compiling || codeLanguage === "python"}
+              title={codeLanguage === "python" ? "Chuyển sang khối Blockly/C++ để nạp nhanh" : "Nạp nhanh bytecode (VM) qua USB Serial (< 1 giây, tự cài firmware VM 1 lần nếu mạch chưa có)"}
+            >
+              {uploading ? "⚡ Đang nạp nhanh..." : "⚡ Nạp nhanh"}
+            </button>
+          ) : null}
+
           <button
             className="primary"
             onClick={handleCompileAndUpload}
             disabled={uploading || compiling || codeLanguage === "python"}
-            title={codeLanguage === "python" ? "Chuyển sang C++ để nạp vào board" : "Tự ưu tiên nạp nhanh (VM) không cần biên dịch; nếu có khối chưa hỗ trợ VM sẽ tự biên dịch C++ và nạp"}
+            title={codeLanguage === "python" ? "Chuyển sang C++ để nạp vào board" : "Biên dịch C++ và nạp thông thường qua bootloader gốc"}
           >
             {uploading ? "⏳ Đang nạp..." : "⬆ Nạp chương trình"}
           </button>
